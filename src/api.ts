@@ -88,6 +88,8 @@ export const api = {
       signal,
     ),
   remix: (id: string, instruction: string, partIds: string[]) => streamEvents(`/api/objects/${id}/remix`, { instruction, partIds }),
+  addon: (id: string, strokes: [number, number][][]) => streamEvents(`/api/objects/${id}/addon`, { strokes }),
+  look: (id: string, style: string, animate: boolean) => postJson<{ manifest: ObjectManifest }>(`/api/objects/${id}/look`, { style, animate }),
   clone: (id: string) => postJson<{ manifest: ObjectManifest }>(`/api/objects/${id}/clone`, {}),
   saveScene: (scene: unknown) => postJson<{ id: string }>("/api/scenes", { scene }),
   loadScene: (id: string) => getJson<{ id: string; createdAt: number; scene: unknown }>(`/api/scenes/${id}`),

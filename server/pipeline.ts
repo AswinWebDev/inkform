@@ -6,12 +6,15 @@
  * setParams(): only rebuilds parts whose geometry depends on the changed
  *             parameters; transform-only parameters never touch Blender.
  */
+import { expandLinked, paramLinks } from "../shared/links.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { Style } from "../shared/look.ts";
 import type { ConcretePart, ObjectManifest, Param, PartManifest } from "../shared/plan.ts";
 import { blender } from "./blender/pool.ts";
 import { planSketch, type Usage } from "./llm/planner.ts";
+import { chooseLook, heuristicLook } from "./llm/look.ts";
 import { reviewReading } from "./llm/review.ts";
 import { paramUsage, planTransforms, resolvePart, sanitizeValues, strokeMap } from "./plan/resolve.ts";
 import { manifest, objectDir, partManifest, save, type StoredObject } from "./store.ts";
@@ -43,11 +46,42 @@ function enqueue<T>(objId: string, task: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** The Blender treatment a part gets in the object's current style. */
+function styleOf(obj: StoredObject, partId: string): ConcretePart["style"] | undefined {
+  const seed = [...partId].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 9973;
+  if (obj.style === "lowpoly") return { surface: "facets", seed };
+  if (obj.style !== "real") return undefined;
+  const look = obj.look?.parts[partId] ?? heuristicLook(obj).parts[partId];
+  return look ? { surface: look.surface, seed } : undefined;
+}
+
+/** Switches the object's look; geometry styles rebuild every part in Blender. */
+export async function setStyle(obj: StoredObject, style: Style, needLook: boolean): Promise<ObjectManifest> {
+  if (!obj.look && (needLook || style !== "sketch")) obj.look = await chooseLook(obj);
+  // parts added after the look was chosen get a name-based look
+  if (obj.look) {
+    const missing = obj.plan.parts.filter((p) => !obj.look!.parts[p.id]);
+    if (missing.length) {
+      const h = heuristicLook(obj);
+      for (const p of missing) obj.look.parts[p.id] = h.parts[p.id]!;
+    }
+  }
+  return enqueue(obj.id, async () => {
+    obj.style = style;
+    for (const p of obj.plan.parts) await buildPart(obj, p.id);
+    obj.rev++;
+    save(obj);
+    return manifest(obj);
+  });
+}
+
 export async function buildPart(obj: StoredObject, partId: string): Promise<PartManifest | null> {
   const part = obj.plan.parts.find((p) => p.id === partId);
   if (!part) return null;
   const transforms = planTransforms(obj.plan, obj.values);
   const { concrete, errors } = resolvePart(part, obj.values, strokeMap(obj.strokes), transforms.get(partId));
+  const style = styleOf(obj, partId);
+  if (style) concrete.style = style;
   const key = geometryKey(concrete);
   const file = `${partId}-${key}.glb`;
   const full = path.join(objectDir(obj.id), "parts", file);
@@ -210,7 +244,11 @@ export interface ParamResult {
 export async function setParams(obj: StoredObject, incoming: Record<string, unknown>): Promise<ParamResult> {
   return enqueue(obj.id, async () => {
     const known: Param[] = obj.plan.params;
-    const next = sanitizeValues(known, { ...obj.values, ...incoming });
+    // a change to one leg's length is a change to every leg's length
+    const links = paramLinks(obj.plan.parts, known.map((p) => p.id));
+    const changedIn: Record<string, number> = {};
+    for (const [id, v] of Object.entries(incoming)) if (typeof v === "number" && v !== obj.values[id]) changedIn[id] = v;
+    const next = sanitizeValues(known, { ...obj.values, ...incoming, ...expandLinked(changedIn, links) });
     const changed = known.filter((p) => next[p.id] !== obj.values[p.id]).map((p) => p.id);
     obj.values = next;
     if (changed.length === 0) return { rev: obj.rev, values: obj.values, parts: [] };
@@ -254,9 +292,16 @@ export async function setMaterial(
 export async function exportObject(obj: StoredObject, format: "glb" | "blend"): Promise<string> {
   const transforms = planTransforms(obj.plan, obj.values);
   const sm = strokeMap(obj.strokes);
-  const parts = obj.plan.parts.map((p) => resolvePart(p, obj.values, sm, transforms.get(p.id)).concrete);
+  const parts = obj.plan.parts.map((p) => {
+    const c = resolvePart(p, obj.values, sm, transforms.get(p.id)).concrete;
+    const style = styleOf(obj, p.id);
+    if (style) c.style = style;
+    const look = obj.style === "real" ? obj.look?.parts[p.id] : undefined;
+    if (look) c.material = { ...c.material, color: look.color, real: look.material } as ConcretePart["material"];
+    return c;
+  });
   const dir = path.join(objectDir(obj.id), "exports");
-  const file = path.join(dir, `${obj.id}-r${obj.rev}.${format}`);
+  const file = path.join(dir, `${obj.id}-r${obj.rev}-${obj.style ?? "sketch"}.${format}`);
   if (fs.existsSync(file)) return file;
   await blender().run(
     format === "glb" ? { cmd: "build_object", parts, glb: file } : { cmd: "build_object", parts, blend: file },

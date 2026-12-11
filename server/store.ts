@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Feature, ObjectManifest, PartManifest, Plan, Stroke } from "../shared/plan.ts";
+import type { ObjectLook, Style } from "../shared/look.ts";
 import type { Recipe } from "../shared/recipe.ts";
 import { env } from "./env.ts";
 import { paramUsage } from "./plan/resolve.ts";
@@ -39,6 +40,8 @@ export interface StoredObject {
   error?: string;
   model?: string;
   stats?: Record<string, number | string>;
+  style?: Style;
+  look?: ObjectLook;
 }
 
 const objects = new Map<string, StoredObject>();
@@ -201,6 +204,8 @@ export function manifest(obj: StoredObject): ObjectManifest {
     parts: obj.plan.parts.map((p) => partManifest(obj, p.id)).filter((p): p is PartManifest => !!p),
     sketch: { strokes: obj.strokes },
     createdAt: obj.createdAt,
+    style: obj.style ?? "sketch",
+    look: obj.look ?? null,
   };
 }
 

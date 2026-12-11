@@ -108,7 +108,7 @@ PART FIELDS (include only what matters)
  "axis":"x|y","depth":0.85,"thickness":0.03,"z":0.1,"hinge":"top|bottom|left|right",
  "mirror":"z|x","on":"parent_id","anchor":"bottom|top|left|right|center","hollow":false,
  "color":"#rrggbb","finish":"matte|satin|glossy|ceramic|metal|chrome|glass|wood|rubber|fabric|glow",
- "labels":{"thickness":"Handle thickness","size":"Handle size"},
+ "labels":{"thickness":"Handle thickness","length":"Handle length","size":"Handle size"},
  "array":{"mode":"radial","count":4,"axis":"y","center":[x,y,z]} | {"mode":"linear","count":3,"step":[dx,dy,dz]}}
 - "z": depth of the part's centre. Something drawn on the near side of a body sits at about half the body's
   depth (z > 0); "mirror":"z" adds the far-side copy. Front views use "mirror":"x" for left/right pairs.
@@ -116,7 +116,7 @@ PART FIELDS (include only what matters)
 - "anchor": where the part attaches or stands; resizing happens around it.
 - "labels": what a person would call each control of this part. Controls per make: body: length, girth;
   round: width, height; flat: size, thickness; puff: size, puffiness; fold: span, tilt, sweep;
-  tube: thickness, size; disc: size, thickness; ball: size; box: width, height, depth; custom: size.
+  tube: thickness, length, size; disc: size, thickness; ball: size; box: width, height, depth; custom: size.
   Examples: "Nose length", "Wingspan", "Fin height", "Handle thickness", "Spout length", "Shade width".
 ${CUSTOM_SHAPES}
 

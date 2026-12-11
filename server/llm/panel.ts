@@ -28,12 +28,14 @@ function prompt() {
 }
 const parser = createParser(library.toJSONSchema(), "Panel");
 
+/** Bump when the panel prompt changes, so cached panels are composed again. */
+const PANEL_VERSION = 2;
 const memo = new Map<string, string>();
 const inflight = new Map<string, Promise<string>>();
 
 function selectionKey(obj: StoredObject, partIds: string[]) {
   const ids = [...new Set(partIds)].sort().join(",") || "*";
-  return crypto.createHash("sha1").update(`${obj.id}|${obj.structureRev}|${ids}`).digest("base64url").slice(0, 16);
+  return crypto.createHash("sha1").update(`${PANEL_VERSION}|${obj.id}|${obj.structureRev}|${ids}`).digest("base64url").slice(0, 16);
 }
 
 export interface Capabilities {

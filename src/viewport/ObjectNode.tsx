@@ -1,8 +1,9 @@
-import { ContactShadows, Line } from "@react-three/drei";
+import { Line } from "@react-three/drei";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { normalizeStrokes } from "../../shared/geometry.ts";
+import { objectMotionAt } from "../../shared/look.ts";
 import { computeTransforms } from "../../shared/transform.ts";
 import {
   commitTransform,
@@ -79,6 +80,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
   const outer = useRef<THREE.Group>(null);
   const offset = useRef<THREE.Group>(null);
   const oriented = useRef<THREE.Group>(null);
+  /** whole-object motion sits between placement and parts, so settling ignores it */
+  const motion = useRef<THREE.Group>(null);
   const readOnly = useStore((s) => s.readOnly);
   const target = useRef(new THREE.Vector3());
   const centered = useRef(false);
@@ -118,8 +121,10 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
       }
     });
     if (box.isEmpty()) return;
-    // into the offset group's own frame: independent of the offset itself
-    box.applyMatrix4(off.matrixWorld.clone().invert());
+    // into the resting frame (offset, without any motion): independent of the offset itself
+    const rest = motion.current ?? off;
+    rest.updateWorldMatrix(true, false);
+    box.applyMatrix4(rest.matrixWorld.clone().invert());
     const next = new THREE.Vector3(target.current.x, -box.min.y, target.current.z);
     if (!centered.current && object.status === "ready") {
       next.x = -(box.min.x + box.max.x) / 2;
@@ -157,6 +162,40 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
     const off = offset.current;
     if (!off) return;
     off.position.lerp(target.current, Math.min(dt * 7, 1));
+  });
+
+  // whole-object motion (a plane in flight, a boat bobbing, a bunny hopping), eased in and out
+  const motionSize = useRef(1);
+  const blend = useRef(0);
+  const kind = object.animate ? (object.look?.motion ?? "none") : "none";
+  useEffect(() => {
+    const o = oriented.current;
+    if (!o) return;
+    const box = new THREE.Box3();
+    o.traverse((c) => {
+      const m = c as THREE.Mesh;
+      if (m.isMesh && m.geometry && m.userData.partId) box.expandByObject(m);
+    });
+    if (!box.isEmpty()) motionSize.current = Math.max(box.getSize(new THREE.Vector3()).y, 0.3);
+  }, [loadTick, kind]);
+  useFrame(({ clock }, dt) => {
+    const g = motion.current;
+    if (!g) return;
+    blend.current += ((kind === "none" ? 0 : 1) - blend.current) * Math.min(dt * 2.5, 1);
+    if (blend.current < 0.001 && kind === "none") {
+      if (g.position.y !== 0 || g.rotation.x !== 0) {
+        g.position.set(0, 0, 0);
+        g.rotation.set(0, 0, 0);
+        g.scale.set(1, 1, 1);
+      }
+      return;
+    }
+    const m = objectMotionAt(kind === "none" ? "none" : kind, clock.elapsedTime, motionSize.current);
+    const b = blend.current;
+    g.position.y = m.y * b;
+    g.rotation.set(m.roll * b, m.yaw * b, m.pitch * b);
+    const sq = 1 + (m.squash - 1) * b;
+    g.scale.set(1 + (1 - sq) * 0.5, sq, 1 + (1 - sq) * 0.5);
   });
 
   useEffect(() => {
@@ -246,8 +285,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
         document.body.style.cursor = "";
       }}
     >
-      <ContactShadows position={[0, 0.002, 0]} opacity={0.5} scale={5.5} blur={2.4} far={0.5} resolution={512} color="#3b3226" />
       <group ref={offset}>
+        <group ref={motion}>
         <group ref={oriented} rotation={[object.up === "z" ? -Math.PI / 2 : 0, 0, 0]}>
           {object.parts.map((p) => (
             <PartNode
@@ -255,6 +294,9 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
               objKey={object.key}
               part={p}
               transform={transforms.get(p.id)}
+              style={object.style}
+              look={object.look?.parts[p.id]}
+              animate={object.animate}
               onLoaded={() => {
                 loaded.current.add(p.id);
                 setLoadTick((t) => t + 1);
@@ -262,6 +304,7 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
             />
           ))}
           <GhostSketch object={object} show={showSketch || object.status === "generating" || object.status === "failed"} />
+        </group>
         </group>
       </group>
     </group>

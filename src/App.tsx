@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DrawPad } from "./draw/DrawPad.tsx";
+import { EXPORT_FORMATS, exportScene, type ExportFormat } from "./export.ts";
 import {
   clearSelection,
   closeDraw,
@@ -8,6 +9,7 @@ import {
   redo,
   removeObject,
   restoreLocal,
+  setUiHidden,
   shareScene,
   toast,
   undo,
@@ -39,6 +41,12 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
       </a>
       <div className="topbar-actions">
         {hasReady ? (
+          <button type="button" className="tool" onClick={() => setUiHidden(true)} title="Hide menus for a clean view (H)">
+            <Icon name="focus" />
+            <span className="label">Hide menus</span>
+          </button>
+        ) : null}
+        {hasReady ? (
           <button type="button" className={`tool ${showSketch ? "on" : ""}`} onClick={() => setShowSketch(!showSketch)} aria-pressed={showSketch} title="Overlay your drawing on the model">
             <Icon name="eye" />
             <span className="label">Compare with drawing</span>
@@ -52,6 +60,7 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
             <button type="button" className="tool" onClick={redo} disabled={!canRedo} title="Redo (⇧⌘Z)" aria-label="Redo">
               <Icon name="redo" />
             </button>
+            <ExportMenu disabled={!hasReady} />
             <button
               type="button"
               className="tool"
@@ -84,6 +93,68 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
   );
 }
 
+function ExportMenu({ disabled }: { disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const selection = useStore((s) => s.selection);
+  const selected = useStore((s) => s.objects.find((o) => o.key === s.selection?.key && o.status === "ready"));
+  const count = useStore((s) => s.objects.filter((o) => o.status === "ready").length);
+  const [scope, setScope] = useState<"object" | "scene">("object");
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  useEffect(() => {
+    setScope(selected ? "object" : "scene");
+  }, [selected, selection?.key]);
+  const run = async (f: ExportFormat) => {
+    setBusy(true);
+    try {
+      const key = scope === "object" || f === "blend" ? (selected?.key ?? undefined) : undefined;
+      await exportScene(f, key);
+      setOpen(false);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button type="button" className={`tool ${open ? "on" : ""}`} disabled={disabled} onClick={() => setOpen(!open)} aria-expanded={open} title="Download as GLB, USDZ, OBJ, STL or .blend">
+        <Icon name="download" />
+        <span className="label">Export</span>
+      </button>
+      {open ? (
+        <div className="menu" role="menu">
+          <div className="seg" role="radiogroup" aria-label="What to export">
+            <button type="button" role="radio" aria-checked={scope === "object"} className={scope === "object" ? "on" : ""} disabled={!selected} onClick={() => setScope("object")} title={selected ? undefined : "Tap an object first"}>
+              {selected ? selected.title : "Selected object"}
+            </button>
+            <button type="button" role="radio" aria-checked={scope === "scene"} className={scope === "scene" ? "on" : ""} onClick={() => setScope("scene")}>
+              Whole scene{count > 1 ? ` (${count})` : ""}
+            </button>
+          </div>
+          {EXPORT_FORMATS.map((f) => {
+            const off = busy || (f.id === "blend" && !(selected || count === 1));
+            return (
+              <button key={f.id} type="button" role="menuitem" className="menu-item" disabled={off} onClick={() => void run(f.id)}>
+                <strong>{f.label}</strong>
+                <span>{f.note}</span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
@@ -100,6 +171,7 @@ function Toasts() {
 export function App() {
   const drawOpen = useStore((s) => s.drawOpen);
   const readOnly = useStore((s) => s.readOnly);
+  const uiHidden = useStore((s) => s.uiHidden);
   const [showSketch, setShowSketch] = useState(false);
   const [booted, setBooted] = useState(false);
 
@@ -128,6 +200,8 @@ export function App() {
         closeDraw();
       } else if ((e.key === "Delete" || e.key === "Backspace") && s.selection && s.selection.partIds.length === 0 && !s.readOnly) {
         removeObject(s.selection.key);
+      } else if (e.key.toLowerCase() === "h" && !mod) {
+        setUiHidden(!s.uiHidden);
       } else if (e.key.toLowerCase() === "d" && !mod && s.selection && !s.readOnly) {
         void duplicateObject(s.selection.key);
       }
@@ -137,14 +211,22 @@ export function App() {
   }, []);
 
   return (
-    <div className={`app${readOnly ? " read-only" : ""}`}>
+    <div className={`app${readOnly ? " read-only" : ""}${uiHidden ? " ui-hidden" : ""}`}>
       <TopBar showSketch={showSketch} setShowSketch={setShowSketch} />
       <main className="stage">
         <div className="viewport">
           <Viewport showSketch={showSketch} />
         </div>
-        <ObjectRail />
-        <Inspector />
+        {uiHidden ? (
+          <button type="button" className="ui-restore" onClick={() => setUiHidden(false)} title="Show menus (H)">
+            <Icon name="focus" size={16} /> Show menus
+          </button>
+        ) : (
+          <>
+            <ObjectRail />
+            <Inspector />
+          </>
+        )}
         {readOnly ? <div className="readonly-banner">You're viewing a shared scene</div> : null}
       </main>
       {booted && drawOpen && !readOnly ? <DrawPad /> : null}

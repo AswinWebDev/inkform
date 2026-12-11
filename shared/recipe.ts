@@ -49,7 +49,7 @@ export const RECIPE_CONTROLS: Record<Make, string[]> = {
   flat: ["size", "thickness"],
   puff: ["size", "puffiness"],
   fold: ["span", "tilt", "sweep"],
-  tube: ["thickness", "size"],
+  tube: ["thickness", "length", "size"],
   disc: ["size", "thickness"],
   ball: ["size"],
   box: ["width", "height", "depth"],

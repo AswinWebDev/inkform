@@ -150,9 +150,9 @@ export const PANEL_PROMPT_OPTIONS = {
     "Only bind controls to parameter ids from the list you are given. If the list is empty, skip shape controls.",
     "Include a Drawn(...) block when one of the drawn features belongs to this part.",
     "Paint: 4 to 6 swatches suited to the part; include the part's current colour first.",
-    "Chips: 2 to 4 chips. At least one @SetParams preset using only listed ids within their ranges, and one or two @Remix ideas that add or reshape geometry for this part. Use @Select to point at a closely related part only when useful.",
+    "One-tap ideas go in a final Section \"Try\" with two Chips rows. Row \"Presets\": 1 to 3 @SetParams presets using only listed ids within their ranges (and @Select to a closely related part only when useful). Row \"Add to it\": 3 or 4 @Remix ideas that ADD something new that suits THIS object and part, the way its owner would want: a plane gets \"Landing wheels\", \"Propeller\", \"Wingtip lights\"; tree leaves get \"Apples\", \"Bird's nest\", \"Blossoms\"; a table gets \"Drawer\", \"Tablecloth\". Each instruction says what to add and where, e.g. @Remix(\"Add two small landing wheels under the body\").",
     "Labels: 1-3 words, sentence case. Hints: at most 6 words.",
-    "Keep it compact: at most 3 Sections.",
+    "Keep it compact: at most 4 Sections.",
   ],
   examples: [
     `root = Panel("Lamp shade", "Revolved from your outline", [drawn, shape, look, try])
@@ -163,7 +163,8 @@ height = Slider("shade__height", "Shade height")
 look = Section("Look", [paint, finish])
 paint = Paint("Fabric", [Swatch("#f2e8d5", "Linen"), Swatch("#e9a23b", "Saffron"), Swatch("#3c6e71", "Teal"), Swatch("#d1495b", "Coral")])
 finish = Finish("Material", ["fabric", "glass", "matte"])
-try = Section("Try", [chips])
-chips = Chips("One tap", [Chip("Tall & narrow", @SetParams({shade__width: 0.7, shade__height: 1.5})), Chip("Add a fringe", @Remix("Add a short tassel fringe around the shade rim")), Chip("Edit the stem", @Select("stem"))])`,
+try = Section("Try", [presets, adds])
+presets = Chips("Presets", [Chip("Tall & narrow", @SetParams({shade__width: 0.7, shade__height: 1.5})), Chip("Edit the stem", @Select("stem"))])
+adds = Chips("Add to it", [Chip("Tassel fringe", @Remix("Add a short tassel fringe around the shade rim")), Chip("Pull chain", @Remix("Add a thin pull chain hanging from the shade")), Chip("Finial", @Remix("Add a small round finial on top of the shade"))])`,
   ],
 };

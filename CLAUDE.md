@@ -19,6 +19,12 @@ Repo: https://github.com/AswinWebDev/inkform (public).
 - Parameters are wired by the compiler (`server/plan/compile.ts`), never by the model; generated OpenUI panels
   are validated against real capabilities (`server/llm/panel.ts`) and fall back to a deterministic panel.
 - The OpenUI component library is defined once in `shared/openui-library.ts` (server prompt + browser renderers).
+  Bump `PANEL_VERSION` in `server/llm/panel.ts` when the panel prompt changes (cached panels are keyed by it).
+- "Make it real" looks: the model only picks from the menus in `shared/look.ts`; `sanitizeLook` drops anything
+  else. Blender applies surfaces with fixed ops (`foliage_bmesh`, `add_style_modifiers` in `blender/worker.py`).
+  Motion math (`partMotionAt`, `objectMotionAt`) is pure and shared, so an animated export can reuse it.
+- Repeated parts (same parent + same name without position words) share controls via `shared/links.ts`,
+  applied in both the browser store and `setParams` on the server.
 - Transform math must stay identical between server/Blender and browser (`shared/transform.ts`; Blender Euler
   "XYZ" == three.js order "ZYX"; plan frame X right, Y up, Z toward viewer; Blender point = (x, -z, y)).
 - Commit/push only when the user asks.

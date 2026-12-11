@@ -5,8 +5,9 @@ import { FINISHES } from "../shared/plan.ts";
 import { blender, shutdownBlender } from "./blender/pool.ts";
 import { env, ROOT } from "./env.ts";
 import { prewarmPanels, streamPanel } from "./llm/panel.ts";
-import { remix } from "./llm/remix.ts";
-import { exportObject, friendlyError, generate, setMaterial, setParams, type JobEvent } from "./pipeline.ts";
+import { addDrawn, remix } from "./llm/remix.ts";
+import { exportObject, friendlyError, generate, setMaterial, setParams, setStyle, type JobEvent } from "./pipeline.ts";
+import { STYLES, type Style } from "../shared/look.ts";
 import { normalizeStrokes, type RawStroke } from "../shared/geometry.ts";
 import { cloneObject, createObject, flushAll, getObject, loadScene, manifest, OBJECTS_DIR, saveScene } from "./store.ts";
 
@@ -159,6 +160,50 @@ app.post("/api/objects/:id/remix", async (req, res) => {
     await remix(obj, instruction, partIds, (e) => out.send(e));
   } catch (err) {
     console.error("[remix]", err);
+    out.send({ type: "error", message: friendlyError(err) });
+  }
+  out.end();
+});
+
+/** Make it real: switch the object's look (Real, Clay, Toon, Low-poly or the plain sketch build). */
+app.post("/api/objects/:id/look", async (req, res) => {
+  const obj = getObject(req.params.id);
+  if (!obj || obj.status !== "ready") return void res.status(404).json({ error: "Not found" });
+  const style = (STYLES as readonly string[]).includes(req.body?.style) ? (req.body.style as Style) : null;
+  if (!style) return void res.status(400).json({ error: "Unknown style" });
+  const needLook = req.body?.animate === true;
+  if (!obj.look && (needLook || style !== "sketch") && !allowGeneration(req)) {
+    return void res.status(429).json({ error: "You've made a lot of changes this hour. Try again a bit later." });
+  }
+  try {
+    res.json({ manifest: await setStyle(obj, style, needLook) });
+  } catch (err) {
+    console.error("[look]", err);
+    res.status(500).json({ error: friendlyError(err) });
+  }
+});
+
+/** Draw on it: new lines in the object's own drawing coordinates become new parts. */
+app.post("/api/objects/:id/addon", async (req, res) => {
+  const obj = getObject(req.params.id);
+  if (!obj || obj.status !== "ready") return void res.status(404).json({ error: "Not found" });
+  const list = Array.isArray(req.body?.strokes) ? (req.body.strokes as unknown[]).slice(0, 80) : [];
+  const strokes: [number, number][][] = [];
+  for (const s of list) {
+    if (!Array.isArray(s)) continue;
+    const pts = (s as unknown[])
+      .slice(0, 3000)
+      .filter((p): p is [number, number] => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) < 5 && Math.abs(p[1]) < 5)
+      .map(([x, y]) => [Math.round(x * 10000) / 10000, Math.round(y * 10000) / 10000] as [number, number]);
+    if (pts.length > 1) strokes.push(pts);
+  }
+  if (!strokes.length) return void res.status(400).json({ error: "Draw a few lines first." });
+  if (!allowGeneration(req)) return void res.status(429).json({ error: "You've made a lot of changes this hour. Try again a bit later." });
+  const out = ndjson(res);
+  try {
+    await addDrawn(obj, strokes, (e) => out.send(e));
+  } catch (err) {
+    console.error("[addon]", err);
     out.send({ type: "error", message: friendlyError(err) });
   }
   out.end();

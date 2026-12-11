@@ -476,8 +476,14 @@ function compileOne(
         const near = d(start) <= d(end) ? start : end;
         pivot = [Number(near[0]), Number(near[1]), r3(z)];
       }
-      params.push(control(pid, "thickness", rc, "factor", 1, 0.3, 3), control(pid, "size", rc, "factor", 1, 0.4, 2.2));
-      scale = [P("size"), P("size"), P("size")];
+      params.push(
+        control(pid, "thickness", rc, "factor", 1, 0.3, 3),
+        control(pid, "length", rc, "factor", 1, 0.3, 2.5),
+        control(pid, "size", rc, "factor", 1, 0.4, 2.2),
+      );
+      // length stretches the tube along the way it was drawn (legs grow, the thing they hold rises)
+      const along = Math.abs(Number(end[1]) - Number(start[1])) >= Math.abs(Number(end[0]) - Number(start[0])) && bb.h >= bb.w * 0.6 ? 1 : 0;
+      scale = along === 1 ? [P("size"), `${P("size")} * ${P("length")}`, P("size")] : [`${P("size")} * ${P("length")}`, P("size"), P("size")];
       break;
     }
     case "disc": {

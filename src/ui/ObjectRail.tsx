@@ -1,6 +1,13 @@
 import { useMemo } from "react";
 import { normalizeStrokes } from "../../shared/geometry.ts";
-import { chooseInterpretation, openDraw, removeObject, retry, select, useStore, type SceneObject } from "../state/store.ts";
+import { chooseInterpretation, openDraw, removeObject, requestFocus, retry, select, setRailCollapsed, useStore, type SceneObject } from "../state/store.ts";
+
+/** Picking an object in the list selects it and turns the camera to it. */
+function pick(o: SceneObject) {
+  if (o.status !== "ready") return;
+  select(o.key, []);
+  requestFocus(o.key);
+}
 import { Icon, Spinner } from "./Icon.tsx";
 
 export function SketchThumb({ o, size = 72 }: { o: SceneObject; size?: number }) {
@@ -60,14 +67,16 @@ function Progress({ o }: { o: SceneObject }) {
   );
 }
 
-function Card({ o, selected }: { o: SceneObject; selected: boolean }) {
+function Card({ o, selected, newest }: { o: SceneObject; selected: boolean; newest: boolean }) {
   const readOnly = useStore((s) => s.readOnly);
   const generating = o.status === "generating";
   const failed = o.status === "failed";
+  // details only where they matter: the object in hand, one being built, or a question to answer
+  const open = selected || generating || failed || (newest && !!o.ambiguity);
   return (
     <article
-      className={`obj-card${selected ? " selected" : ""}${failed ? " failed" : ""}`}
-      onClick={() => o.status === "ready" && select(o.key, [])}
+      className={`obj-card${selected ? " selected" : ""}${failed ? " failed" : ""}${open ? " open" : " compact"}`}
+      onClick={() => pick(o)}
       aria-busy={generating}
     >
       <div className="obj-card-top">
@@ -85,7 +94,7 @@ function Card({ o, selected }: { o: SceneObject; selected: boolean }) {
           )}
         </div>
       </div>
-      {o.features.length ? (
+      {open && o.features.length ? (
         <ul className="features" aria-label="What you drew">
           {o.features.map((f) => (
             <li key={f.text} className={f.status ?? ""} title={f.status ? `Feature ${f.status}` : undefined}>
@@ -96,12 +105,12 @@ function Card({ o, selected }: { o: SceneObject; selected: boolean }) {
         </ul>
       ) : null}
       {generating ? <Progress o={o} /> : null}
-      {o.reviewing && !o.ambiguity ? (
+      {open && o.reviewing && !o.ambiguity ? (
         <p className="reviewing">
           <Spinner size={11} /> Double-checking how I read your drawing…
         </p>
       ) : null}
-      {o.ambiguity && o.status === "ready" && !readOnly ? (
+      {open && o.ambiguity && o.status === "ready" && !readOnly ? (
         <div className="ambiguity" onClick={(e) => e.stopPropagation()}>
           <span>
             <strong>Did I read that right?</strong> {o.ambiguity.question}
@@ -116,7 +125,7 @@ function Card({ o, selected }: { o: SceneObject; selected: boolean }) {
           </div>
         </div>
       ) : null}
-      {!readOnly ? (
+      {open && !readOnly ? (
         <div className="obj-card-actions" onClick={(e) => e.stopPropagation()}>
           {failed ? (
             <button type="button" className="primary small" onClick={() => retry(o.key)}>
@@ -139,21 +148,62 @@ function Card({ o, selected }: { o: SceneObject; selected: boolean }) {
   );
 }
 
+function MiniCard({ o, selected }: { o: SceneObject; selected: boolean }) {
+  return (
+    <button
+      type="button"
+      className={`obj-mini${selected ? " selected" : ""}${o.status === "failed" ? " failed" : ""}`}
+      onClick={() => pick(o)}
+      title={o.title || "Reading…"}
+      aria-label={o.title || "Object being built"}
+    >
+      <SketchThumb o={o} size={52} />
+      {o.status === "generating" ? <Spinner size={12} /> : null}
+    </button>
+  );
+}
+
 export function ObjectRail() {
   const objects = useStore((s) => s.objects);
   const selection = useStore((s) => s.selection);
   const readOnly = useStore((s) => s.readOnly);
+  const collapsed = useStore((s) => s.railCollapsed);
   if (!objects.length) return null;
+  const newest = objects[objects.length - 1]?.key;
+  if (collapsed) {
+    return (
+      <aside className="rail collapsed" aria-label="Your objects">
+        <button type="button" className="rail-toggle" onClick={() => setRailCollapsed(false)} title="Show the object list" aria-label="Show the object list">
+          <Icon name="chevr" size={16} />
+        </button>
+        {!readOnly ? (
+          <button type="button" className="primary draw-mini" onClick={() => openDraw()} title="Draw another" aria-label="Draw another">
+            <Icon name="pencil" />
+          </button>
+        ) : null}
+        <div className="rail-list">
+          {objects.map((o) => (
+            <MiniCard key={o.key} o={o} selected={selection?.key === o.key} />
+          ))}
+        </div>
+      </aside>
+    );
+  }
   return (
     <aside className="rail" aria-label="Your objects">
-      {!readOnly ? (
-        <button type="button" className="primary draw-new" onClick={() => openDraw()}>
-          <Icon name="pencil" /> Draw another
+      <div className="rail-head">
+        {!readOnly ? (
+          <button type="button" className="primary draw-new" onClick={() => openDraw()}>
+            <Icon name="pencil" /> Draw another
+          </button>
+        ) : null}
+        <button type="button" className="rail-toggle" onClick={() => setRailCollapsed(true)} title="Shrink the object list" aria-label="Shrink the object list">
+          <Icon name="chevl" size={16} />
         </button>
-      ) : null}
+      </div>
       <div className="rail-list">
         {objects.map((o) => (
-          <Card key={o.key} o={o} selected={selection?.key === o.key} />
+          <Card key={o.key} o={o} selected={selection?.key === o.key} newest={o.key === newest} />
         ))}
       </div>
     </aside>

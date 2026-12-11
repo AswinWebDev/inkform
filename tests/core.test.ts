@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { evaluate, referencedNames } from "../shared/expr.ts";
 import { envelope, normalizeStrokes, simplify, type Pt } from "../shared/geometry.ts";
 import { applyTransform, computeTransforms } from "../shared/transform.ts";
+import { expandLinked, familyName, paramLinks } from "../shared/links.ts";
 import { compileRecipes, outlineGroups } from "../server/plan/compile.ts";
 import { normalizePlan } from "../server/plan/normalize.ts";
 import { defaultValues, despike, paramUsage, resolvePlan, sanitizeValues } from "../server/plan/resolve.ts";
@@ -157,7 +158,7 @@ test("generated panels are validated against real parameters", () => {
   const { plan, recipes } = compileRecipes(teapotReply, strokes);
   const obj = { id: "testobj01", plan, recipes, values: defaultValues(plan.params), strokes, structureRev: 1 } as unknown as StoredObject;
   const caps = capabilities(obj, ["handle"]);
-  assert.deepEqual(caps.params.map((p) => p.id).sort(), ["handle__size", "handle__thickness"]);
+  assert.deepEqual(caps.params.map((p) => p.id).sort(), ["handle__length", "handle__size", "handle__thickness"]);
   const good = `root = Panel("Handle", "Loop handle", [s])\ns = Section("Shape", [a])\na = Slider("handle__thickness", "Thickness")`;
   assert.equal(checkPanel(good, caps).ok, true);
   const dead = `root = Panel("Handle", "Loop handle", [s])\ns = Section("Shape", [a])\na = Slider("handle__made_up", "Thickness")`;
@@ -167,7 +168,27 @@ test("generated panels are validated against real parameters", () => {
   const fallback = fallbackPanel(obj, caps);
   const fb = checkPanel(fallback, caps);
   assert.equal(fb.ok, true, `fallback is valid: ${fb.problems.join("; ")}`);
-  assert.equal(fb.bound, 2);
+  assert.equal(fb.bound, caps.params.length);
+});
+
+test("repeated parts share their controls", () => {
+  const parts = [
+    { id: "top", name: "Table top" },
+    { id: "leg_fl", name: "Front left leg", on: "top" },
+    { id: "leg_fr", name: "Front right leg", on: "top" },
+    { id: "leg_3", name: "Middle Right Leg", on: "top" },
+    { id: "leg_4", name: "Back legs", on: "top" },
+    { id: "eye", name: "Left eye", on: "head" },
+  ];
+  const ids = ["top__width", "leg_fl__length", "leg_fr__length", "leg_3__length", "leg_4__length", "leg_fl__thickness", "eye__size"];
+  const links = paramLinks(parts, ids);
+  assert.deepEqual(links.get("leg_fl__length")?.sort(), ["leg_3__length", "leg_4__length", "leg_fr__length"]);
+  assert.equal(links.has("leg_fl__thickness"), false, "a control only one leg has stays its own");
+  assert.equal(links.has("top__width"), false);
+  const out = expandLinked({ leg_3__length: 1.5 }, links);
+  assert.equal(out.leg_fl__length, 1.5);
+  assert.equal(out.leg_4__length, 1.5);
+  assert.equal(familyName("Front-Left Wheel 2"), "wheel");
 });
 
 test("every fixture compiles with a plausible reply", () => {

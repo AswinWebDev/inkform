@@ -25,8 +25,8 @@ Built by **Aswin Vinod** for the [Burn The Chat — OpenUI Buildathon](https://w
 4. **Edit through OpenUI.** Tap a part and the model composes an OpenUI Lang panel from Inkform's
    component library (`Slider`, `Angle`, `Stepper`, `Toggle`, `Paint`, `Finish`, `Chips`, `Drawn`, …),
    bound to that part's real parameters, with paint names and presets that suit the part and custom actions
-   `@SetParams` (presets), `@Remix` (new geometry) and `@Select` (jump to a related part). The official
-   OpenUI `Renderer` streams it in.
+   `@SetParams` (presets), `@Remix` (new geometry, including an "Add to it" row of ideas) and `@Select`
+   (jump to a related part). The official OpenUI `Renderer` streams it in.
 
 Every control is real: parameters are wired by the compiler, not by the model, and each generated program
 is validated with OpenUI's parser **and** against the selection's actual capabilities. A control bound to
@@ -42,6 +42,32 @@ a parameter that doesn't exist renders nothing; an unusable program is replaced 
   Requests are strictly sequential, so a slow response can never overwrite a newer edit.
 - Part GLBs are content-hashed, so **undo** of a geometry edit is a cache hit.
 - Everything is undoable (`⌘Z` / `⇧⌘Z`): parameters, paint, finish, placement, add/delete/duplicate.
+
+## Make it real
+
+Every object has a **Look**: Sketch (as built from the lines), **Real**, Clay, Toon or Low-poly.
+"Make it real" asks a text model to art-direct each part from fixed menus (`shared/look.ts`): a surface
+treatment, a realistic material and colour, and a motion. Blender applies the treatment with fixed
+operations: a tree crown becomes a lush cluster of leaf puffs, a trunk gets uneven bark, furniture and
+wings get bevels, Low-poly decimates. The browser adds physically based materials with procedural bark,
+stone, wood, leaf and fabric textures (no image files) and soft ambient occlusion; Toon adds ink outlines
+and cel shading. **Animate** plays the chosen motions: wheels and propellers spin, leaves sway, wings flap,
+tails wag, and the whole object can fly, float, swim or hop.
+
+## Add to it
+
+- **Draw on it.** Your original drawing appears faintly under the pad; draw wheels under a plane or apples
+  on a tree and only the new lines are read and built, attached to the parts they touch.
+- **Type it.** "Add a propeller", "add a hat": the remix model adds or reshapes parts.
+- **Add to it ideas.** Each generated panel offers 3–4 one-tap add-ons that suit the object.
+- **Repeated parts move together.** Four legs drawn separately share their controls, so one leg's length
+  slider lengthens every leg (`shared/links.ts`).
+
+## Export and clean view
+
+**Export** downloads the selected object or the whole scene as GLB, USDZ (iPhone AR), OBJ or STL, written
+in the browser from exactly what is on screen, or a `.blend` from Blender. **Hide menus** (or `H`) clears
+the screen for screenshots and demos; the object list folds into thumbnails.
 
 ## Measured (Apple M4, Venice API, December 2026)
 
@@ -124,7 +150,8 @@ scripts/        Smoke tests, evaluation, fixture generator
 - One drawing is one view; depth is inferred. Front views of things that point at you (a snowman's nose)
   are sometimes built sideways.
 - Remix ("Add a wingtip tank") writes new geometry from coordinates, so placement can be approximate.
-- Remix edits are not part of the undo history yet.
+- Remix and "Draw on it" edits are not part of the undo history yet; nor are look changes.
+- Animations play in the browser; exported files are static for now.
 
 ## Credits
 

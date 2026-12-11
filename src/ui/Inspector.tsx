@@ -1,15 +1,21 @@
 import { Renderer } from "@openuidev/react-lang";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.ts";
+import { STYLES, STYLE_LABELS } from "../../shared/look.ts";
 import { library, PanelTarget } from "../openui/components.tsx";
 import {
   applyPreset,
+  clearSelection,
+  dismissHint,
   duplicateObject,
+  openDraw,
   remix,
   removeObject,
   rotateObject,
   scaleObject,
   select,
+  setAnimate,
+  setStyle,
   toast,
   useStore,
   type SceneObject,
@@ -102,16 +108,109 @@ function ObjectTools({ o }: { o: SceneObject }) {
   );
 }
 
+/** Make it real: the object's look (Sketch, Real, Clay, Toon, Low-poly) and its motion. */
+function LookBar({ o }: { o: SceneObject }) {
+  const readOnly = useStore((s) => s.readOnly);
+  if (readOnly) return null;
+  const style = o.style ?? "sketch";
+  const busy = !!o.styling;
+  return (
+    <div className="look-bar">
+      {style === "sketch" && !busy ? (
+        <button type="button" className="primary small make-real" onClick={() => void setStyle(o.key, "real")} title="Real materials, leaves, bark and bevels, built in Blender">
+          <Icon name="wand" size={16} /> Make it real
+        </button>
+      ) : null}
+      <div className="look-row">
+        <div className="look-styles" role="radiogroup" aria-label="Look">
+          {STYLES.map((st) => (
+            <button
+              key={st}
+              type="button"
+              role="radio"
+              aria-checked={style === st}
+              className={`${style === st ? "on" : ""}${o.styling === st ? " busy" : ""}`}
+              disabled={busy}
+              onClick={() => void setStyle(o.key, st)}
+            >
+              {o.styling === st ? <Spinner size={11} /> : null}
+              {STYLE_LABELS[st]}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className={`tool animate${o.animate ? " on" : ""}`}
+          disabled={busy}
+          onClick={() => void setAnimate(o.key, !o.animate)}
+          aria-pressed={!!o.animate}
+          title={o.animate ? "Stop the motion" : "Bring it to life: wheels spin, leaves sway, planes fly"}
+        >
+          <Icon name={o.animate ? "pause" : "play"} size={15} />
+          <span className="label">{o.animate ? "Stop" : "Animate"}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Always there, whatever the generated panel offers: type an add-on or draw it on. */
+function AddBar({ o, partIds, names }: { o: SceneObject; partIds: string[]; names: string[] }) {
+  const readOnly = useStore((s) => s.readOnly);
+  const [text, setText] = useState("");
+  if (readOnly) return null;
+  const busy = !!o.remixing;
+  const target = names.length ? names.join(" + ").toLowerCase() : o.title.toLowerCase() || "it";
+  return (
+    <form
+      className="add-bar"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const t = text.trim();
+        if (!t || busy) return;
+        void remix(o.key, t, partIds);
+        setText("");
+      }}
+    >
+      <label className="add-label" htmlFor="add-input">
+        Add to {target}
+      </label>
+      <button type="button" className="ghost small draw-on" disabled={busy} onClick={() => openDraw({ addTo: o.key })}>
+        <Icon name="pencil" size={14} /> Draw on it
+      </button>
+      <div className="add-row">
+        <input
+          id="add-input"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="e.g. add wheels, a hat, apples…"
+          maxLength={200}
+          disabled={busy}
+          autoComplete="off"
+        />
+        <button type="submit" className="primary small add-go" disabled={busy || !text.trim()} title="Build it" aria-label="Build it">
+          <Icon name="wand" size={16} />
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export function Inspector() {
   const selection = useStore((s) => s.selection);
   const o = useStore((s) => s.objects.find((x) => x.key === selection?.key));
   const partIds = useMemo(() => selection?.partIds ?? [], [selection]);
   const panel = usePanel(o, partIds);
   const remixing = o?.remixing;
+  const hintDismissed = useStore((s) => s.hintDismissed);
 
   if (!selection || !o) {
+    if (hintDismissed) return null;
     return (
       <aside className="inspector empty" aria-label="Inspector">
+        <button type="button" className="panel-close" onClick={dismissHint} title="Got it" aria-label="Dismiss hint">
+          <Icon name="close" size={15} />
+        </button>
         <div className="hint-card">
           <div className="hint-icon">
             <Icon name="hand" size={26} />
@@ -138,8 +237,12 @@ export function Inspector() {
             <span className="on">{names.join(" + ")}</span>
           </>
         ) : null}
+        <button type="button" className="panel-close" onClick={clearSelection} title="Close (Esc)" aria-label="Close panel">
+          <Icon name="close" size={15} />
+        </button>
       </nav>
       <ObjectTools o={o} />
+      <LookBar o={o} />
       {remixing ? (
         <div className="remix-banner">
           <Spinner /> <span>{remixing}</span>
@@ -184,6 +287,7 @@ export function Inspector() {
           </div>
         )}
       </PanelTarget.Provider>
+      <AddBar o={o} partIds={partIds} names={names} />
     </aside>
   );
 }

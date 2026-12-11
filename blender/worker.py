@@ -74,6 +74,8 @@ def clear_scene():
         bpy.data.curves.remove(cu)
     for ma in list(bpy.data.materials):
         bpy.data.materials.remove(ma)
+    for tex in list(bpy.data.textures):
+        bpy.data.textures.remove(tex)
 
 
 def link(ob):
@@ -674,10 +676,35 @@ def hex_to_linear(hexstr):
     return (lin(r), lin(g), lin(b), 1.0)
 
 
+# "make it real" materials: (metallic, roughness, extras), used for exports of the Real look
+REAL_MATERIALS = {
+    "bark": (0.0, 0.9, {}),
+    "leaves": (0.0, 0.7, {"sheen": 0.3}),
+    "grass": (0.0, 0.75, {}),
+    "wood": (0.0, 0.55, {}),
+    "stone": (0.0, 0.85, {}),
+    "painted_metal": (0.4, 0.35, {"coat": 0.4}),
+    "brushed_metal": (1.0, 0.38, {}),
+    "chrome": (1.0, 0.05, {}),
+    "glass": (0.0, 0.03, {"transmission": 1.0}),
+    "rubber": (0.0, 0.9, {}),
+    "plastic": (0.0, 0.4, {}),
+    "ceramic": (0.0, 0.12, {"coat": 0.8}),
+    "fabric": (0.0, 0.95, {"sheen": 0.7}),
+    "skin": (0.0, 0.55, {}),
+    "fur": (0.0, 0.95, {"sheen": 0.8}),
+    "water": (0.0, 0.05, {"transmission": 0.8}),
+    "emissive": (0.0, 0.4, {"emission": 3.0}),
+}
+
+
 def make_material(name, spec):
     finish = (spec or {}).get("finish", "satin")
     color = hex_to_linear((spec or {}).get("color", "#cccccc"))
     metallic, rough, extra = FINISHES.get(finish, FINISHES["satin"])
+    real = (spec or {}).get("real")
+    if real in REAL_MATERIALS:
+        metallic, rough, extra = REAL_MATERIALS[real]
     ma = bpy.data.materials.new(name)
     ma.use_nodes = True
     bsdf = ma.node_tree.nodes.get("Principled BSDF")
@@ -745,6 +772,134 @@ def plan_rotation_matrix(rot_deg):
     return C @ r_plan @ C_INV
 
 
+# ---------------------------------------------------------------- make it real
+
+def bm_size(bm):
+    xs = [v.co for v in bm.verts]
+    lo = Vector((min(c.x for c in xs), min(c.y for c in xs), min(c.z for c in xs)))
+    hi = Vector((max(c.x for c in xs), max(c.y for c in xs), max(c.z for c in xs)))
+    return lo, hi, max((hi - lo).length, 1e-4)
+
+
+def foliage_bmesh(bm, seed):
+    """A lush cluster: the drawn shape becomes a core covered in overlapping leaf puffs,
+    each slightly tinted so the canopy reads as many leaves, not one blob."""
+    import random
+
+    rnd = random.Random(seed)
+    lo, hi, size = bm_size(bm)
+    centre = (lo + hi) / 2
+    faces = [f for f in bm.faces if f.calc_area() > 0]
+    total = sum(f.calc_area() for f in faces) or 1.0
+    r = max(size * 0.085, 0.008)
+    count = int(min(max(total / (r * r * 1.4), 40), 170))
+    out = bmesh.new()
+    col = out.loops.layers.color.new("Col")
+    # core: the drawn shape, a little smaller, so the puffs never leave holes
+    core = bm.copy()
+    bmesh.ops.scale(core, vec=Vector((0.9, 0.9, 0.9)), space=Matrix.Translation(-centre), verts=core.verts)
+    me_tmp = bpy.data.meshes.new("core_tmp")
+    core.to_mesh(me_tmp)
+    core.free()
+    out.from_mesh(me_tmp)
+    bpy.data.meshes.remove(me_tmp)
+    for f in out.faces:
+        for lp in f.loops:
+            lp[col] = (0.78, 0.82, 0.78, 1.0)
+    # area-weighted samples on the surface, pushed a little inward
+    cum = []
+    acc = 0.0
+    for f in faces:
+        acc += f.calc_area()
+        cum.append(acc)
+    import bisect
+
+    for _ in range(count):
+        f = faces[min(bisect.bisect_left(cum, rnd.random() * total), len(faces) - 1)]
+        vs = [v.co for v in f.verts]
+        a, b = rnd.random(), rnd.random()
+        if a + b > 1:
+            a, b = 1 - a, 1 - b
+        p = vs[0] + (vs[1] - vs[0]) * a + (vs[-1] - vs[0]) * b
+        n = f.normal if f.normal.length > 0 else (p - centre).normalized()
+        rad = r * rnd.uniform(0.65, 1.3)
+        c = p - n * rad * 0.25 + Vector((rnd.uniform(-1, 1), rnd.uniform(-1, 1), rnd.uniform(-1, 1))) * r * 0.25
+        res = bmesh.ops.create_icosphere(out, subdivisions=2, radius=rad, matrix=Matrix.Translation(c))
+        tint = rnd.uniform(0.82, 1.15)
+        warm = rnd.uniform(-0.06, 0.06)
+        colour = (min(tint + warm, 1.3) * 0.85, min(tint, 1.3) * 0.9, min(tint - warm, 1.3) * 0.8, 1.0)
+        seen = set()
+        for v in res["verts"]:
+            for face in v.link_faces:
+                if face.index in seen and face.index != -1:
+                    continue
+                seen.add(face.index)
+                for lp in face.loops:
+                    lp[col] = colour
+    bm.free()
+    for f in out.faces:
+        f.smooth = True
+    return out
+
+
+def box_uv(bm, size):
+    """Box-projected UVs so the browser's material textures have somewhere to go."""
+    uv = bm.loops.layers.uv.verify()
+    k = 2.0 / max(size, 1e-4)
+    for f in bm.faces:
+        n = f.normal
+        ax = max(range(3), key=lambda i: abs(n[i]))
+        for lp in f.loops:
+            co = lp.vert.co
+            if ax == 0:
+                lp[uv].uv = (co.y * k, co.z * k)
+            elif ax == 1:
+                lp[uv].uv = (co.x * k, co.z * k)
+            else:
+                lp[uv].uv = (co.x * k, co.y * k)
+
+
+def add_style_modifiers(ob, surface, size, seed):
+    if surface == "bevel":
+        mod = ob.modifiers.new("bevel", "BEVEL")
+        mod.width = min(max(size * 0.018, 0.002), 0.03)
+        mod.segments = 3
+        mod.limit_method = "ANGLE"
+        mod.angle_limit = math.radians(35)
+    elif surface == "organic":
+        if not any(m.type == "SUBSURF" for m in ob.modifiers):
+            sub = ob.modifiers.new("subsurf", "SUBSURF")
+            sub.levels = 2
+            sub.render_levels = 2
+        tex = bpy.data.textures.new("bark_%d" % seed, "CLOUDS")
+        tex.noise_scale = max(size * 0.08, 0.005)
+        tex.noise_depth = 3
+        disp = ob.modifiers.new("displace", "DISPLACE")
+        disp.texture = tex
+        disp.texture_coords = "LOCAL"
+        disp.strength = size * 0.035
+        disp.mid_level = 0.5
+    elif surface == "foliage":
+        tex = bpy.data.textures.new("leaf_%d" % seed, "CLOUDS")
+        tex.noise_scale = max(size * 0.05, 0.004)
+        disp = ob.modifiers.new("displace", "DISPLACE")
+        disp.texture = tex
+        disp.texture_coords = "LOCAL"
+        disp.strength = size * 0.02
+        disp.mid_level = 0.5
+    elif surface == "smooth":
+        if not any(m.type == "SUBSURF" for m in ob.modifiers):
+            sub = ob.modifiers.new("subsurf", "SUBSURF")
+            sub.levels = 2
+            sub.render_levels = 2
+            sub.quality = 2
+    elif surface == "facets":
+        faces = len(ob.data.polygons)
+        dec = ob.modifiers.new("decimate", "DECIMATE")
+        dec.decimate_type = "COLLAPSE"
+        dec.ratio = min(max(260.0 / max(faces, 1), 0.04), 1.0)
+
+
 def build_part(part, collection_root=None):
     """Create the node hierarchy for one part. Returns (root_empty, stats)."""
     pid = part["id"]
@@ -797,10 +952,26 @@ def build_part(part, collection_root=None):
         stats["errors"].append("part produced no geometry")
         return root, stats
 
+    style = part.get("style") or None
+    surface = style.get("surface") if isinstance(style, dict) else None
+    seed = int(style.get("seed", 1)) if isinstance(style, dict) else 1
+    if surface == "foliage":
+        bm = foliage_bmesh(bm, seed)
+        stats["foliage"] = True
+    _lo, _hi, style_size = bm_size(bm)
+
     smooth_level = int(part.get("smooth", 0) or 0)
+    if surface == "facets":
+        smooth_level = 0
     organic = all(sh.get("type") in ("inflate", "ellipsoid", "lathe", "loft", "tube", "torus") for sh in part.get("shapes", []))
     sharp = float(part.get("sharpAngle", 80.0 if organic else 38.0))
     mark_sharp(bm, 180.0 if smooth_level > 0 else sharp)
+    if surface == "facets":
+        for f in bm.faces:
+            f.smooth = False
+    elif surface == "foliage":
+        for f in bm.faces:
+            f.smooth = True
 
     # origin at pivot
     pivot_plan = part.get("pivot")
@@ -814,10 +985,15 @@ def build_part(part, collection_root=None):
     else:
         pivot_b = P(pivot_plan)
     bmesh.ops.translate(bm, vec=-pivot_b, verts=bm.verts)
+    if surface:
+        box_uv(bm, style_size)
 
     me = bpy.data.meshes.new(pid + "__mesh")
     bm.to_mesh(me)
     bm.free()
+    if len(me.color_attributes):
+        me.color_attributes.active_color_index = 0
+        me.color_attributes.render_color_index = 0
     me.materials.append(make_material(pid + "__mat", part.get("material")))
 
     ob = link(bpy.data.objects.new(pid + "__T", me))
@@ -826,6 +1002,8 @@ def build_part(part, collection_root=None):
         mod.levels = min(smooth_level, 3)
         mod.render_levels = min(smooth_level, 3)
         mod.quality = 2
+    if surface:
+        add_style_modifiers(ob, surface, style_size, seed)
     rot = plan_rotation_matrix(part.get("rotate"))
     sx, sy, sz = (float(a) for a in (part.get("scale") or (1, 1, 1)))
     scale_b = Matrix.Diagonal(Vector((sx, sz, sy, 1.0)))
@@ -850,6 +1028,8 @@ def build_part(part, collection_root=None):
             mod2.levels = min(smooth_level, 3)
             mod2.render_levels = min(smooth_level, 3)
             mod2.quality = 2
+        if surface:
+            add_style_modifiers(twin, surface, style_size, seed)
 
     stats["verts"] = len(me.vertices)
     stats["faces"] = len(me.polygons)
@@ -880,7 +1060,7 @@ def export_glb(path, roots):
         export_extras=True,
         export_materials="EXPORT",
         export_normals=True,
-        export_texcoords=False,
+        export_texcoords=True,
         export_tangents=False,
         export_animations=False,
         export_cameras=False,
@@ -888,7 +1068,7 @@ def export_glb(path, roots):
         export_skins=False,
         export_morph=False,
         export_attributes=False,
-        export_vertex_color="NONE",
+        export_vertex_color="ACTIVE",
         export_draco_mesh_compression_enable=False,
     )
 

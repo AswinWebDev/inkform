@@ -1,6 +1,7 @@
 import { getStroke } from "perfect-freehand";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { closeDraw, generate, getObject, useStore, type RawStroke } from "../state/store.ts";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { normalizeStrokes } from "../../shared/geometry.ts";
+import { addDrawing, closeDraw, generate, getObject, useStore, type RawStroke } from "../state/store.ts";
 import { Icon } from "../ui/Icon.tsx";
 
 type Tool = "pen" | "eraser";
@@ -56,7 +57,15 @@ export function DrawPad() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<[number, number]>([800, 560]);
   const [tool, setTool] = useState<Tool>("pen");
+  // Draw on it: the object's own drawing sits underneath, in its drawing coordinates
+  const addTo = drawFor?.addTo ? getObject(drawFor.addTo) : undefined;
+  const underlay = useMemo(() => {
+    if (!addTo) return [];
+    const list = addTo.strokes.length ? addTo.strokes : normalizeStrokes(addTo.rawStrokes).strokes;
+    return list.map((s) => s.points);
+  }, [addTo]);
   const [strokes, setStrokes] = useState<RawStroke[]>(() => {
+    if (drawFor?.addTo) return [];
     const editing = drawFor?.replaceKey ? getObject(drawFor.replaceKey) : undefined;
     if (editing) return editing.rawStrokes;
     try {
@@ -73,6 +82,9 @@ export function DrawPad() {
   const [replaying, setReplaying] = useState(false);
   const editing = !!drawFor?.replaceKey;
   const penSize = Math.max(3.2, Math.min(size[0], size[1]) / 150);
+  // drawing units -> pad pixels for the underlay (and back for the new lines)
+  const unit = Math.min(size[0], size[1]) / 2.7;
+  const toPad = useCallback(([x, y]: number[]) => [size[0] / 2 + x! * unit, size[1] / 2 - y! * unit], [size, unit]);
 
   // keep the canvas sized to its box (CSS pixels; strokes are stored in CSS pixels)
   useLayoutEffect(() => {
@@ -98,23 +110,27 @@ export function DrawPad() {
       const ctx = c.getContext("2d")!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, size[0], size[1]);
+      if (underlay.length) {
+        ctx.fillStyle = "#cdbfa8";
+        for (const pts of underlay) ctx.fill(strokePath(pts.map(toPad), penSize * 0.8));
+      }
       ctx.fillStyle = "#1d1b19";
       for (const s of list) ctx.fill(strokePath(s.points, penSize));
       if (live) ctx.fill(strokePath(live.points, penSize));
     },
-    [size, penSize],
+    [size, penSize, underlay, toPad],
   );
 
   useEffect(() => {
     draw(strokes, current.current);
-    if (!editing) {
+    if (!editing && !addTo) {
       try {
         localStorage.setItem(DRAFT_KEY, JSON.stringify(strokes));
       } catch {
         /* ignore */
       }
     }
-  }, [strokes, draw, editing]);
+  }, [strokes, draw, editing, addTo]);
 
   const commit = (next: RawStroke[], prev: RawStroke[]) => {
     setHistory((h) => [...h.slice(-80), prev]);
@@ -139,7 +155,11 @@ export function DrawPad() {
 
   const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (replaying) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* some pens and synthetic events have no capturable pointer; drawing still works */
+    }
     const p = point(e);
     if (tool === "eraser" || e.button === 5) {
       erasing.current = { removed: false, before: strokes };
@@ -252,6 +272,12 @@ export function DrawPad() {
 
   const make = () => {
     if (!strokes.length) return;
+    if (addTo) {
+      const fromPad = ([px, py]: number[]): [number, number] => [(px! - size[0] / 2) / unit, -(py! - size[1] / 2) / unit];
+      void addDrawing(addTo.key, strokes.map((s) => s.points.map(fromPad)));
+      closeDraw();
+      return;
+    }
     const replaceKey = drawFor?.replaceKey;
     void generate(
       strokes.map((s, i) => ({ id: `s${i + 1}`, points: s.points })),
@@ -271,8 +297,14 @@ export function DrawPad() {
       <div className="pad-card">
         <header className="pad-head">
           <div>
-            <h1>{editing ? "Redraw it" : hasObjects ? "Draw another object" : "Draw anything"}</h1>
-            <p>{editing ? "Change your lines, then rebuild." : "A plane, a teapot, a creature, a chair… Blender builds it from your lines."}</p>
+            <h1>{addTo ? `Draw on your ${addTo.title.toLowerCase() || "object"}` : editing ? "Redraw it" : hasObjects ? "Draw another object" : "Draw anything"}</h1>
+            <p>
+              {addTo
+                ? "Your drawing is underneath. Add wheels, leaves, a hat… only the new lines are built and attached."
+                : editing
+                  ? "Change your lines, then rebuild."
+                  : "A plane, a teapot, a creature, a chair… Blender builds it from your lines."}
+            </p>
           </div>
           {hasObjects ? (
             <button type="button" className="icon-btn" onClick={closeDraw} aria-label="Close drawing pad" title="Close (Esc)">
@@ -290,7 +322,7 @@ export function DrawPad() {
             onPointerUp={onUp}
             onPointerCancel={onUp}
           />
-          {!strokes.length && !replaying ? (
+          {!strokes.length && !replaying && !addTo ? (
             <div className="pad-empty" aria-hidden="true">
               <Icon name="pencil" size={28} />
               <span>Draw here with a mouse, finger or pen</span>
@@ -316,17 +348,23 @@ export function DrawPad() {
               <Icon name="trash" />
             </button>
           </div>
-          <div className="pad-samples">
-            <span>or try</span>
-            {SAMPLES.map((s) => (
-              <button key={s.id} type="button" className="sample" onClick={() => void loadSample(s.id)} disabled={replaying} title={s.label}>
-                <span aria-hidden="true">{s.emoji}</span> {s.label}
-              </button>
-            ))}
-          </div>
+          {addTo ? (
+            <div className="pad-samples">
+              <span>Draw where it goes. Faint lines are your original drawing.</span>
+            </div>
+          ) : (
+            <div className="pad-samples">
+              <span>or try</span>
+              {SAMPLES.map((s) => (
+                <button key={s.id} type="button" className="sample" onClick={() => void loadSample(s.id)} disabled={replaying} title={s.label}>
+                  <span aria-hidden="true">{s.emoji}</span> {s.label}
+                </button>
+              ))}
+            </div>
+          )}
           <button type="button" className="primary make" onClick={make} disabled={!strokes.length || replaying}>
-            <Icon name="cube" />
-            {editing ? "Rebuild in 3D" : "Make it 3D"}
+            <Icon name={addTo ? "plus" : "cube"} />
+            {addTo ? "Add to model" : editing ? "Rebuild in 3D" : "Make it 3D"}
           </button>
         </footer>
       </div>

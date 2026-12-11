@@ -178,6 +178,8 @@ export interface Plan {
 /** One part with every number evaluated: what the Blender worker receives. */
 export interface ConcretePart {
   id: string;
+  /** "make it real" geometry treatment (Blender), absent for the plain build */
+  style?: { surface: "as_drawn" | "smooth" | "bevel" | "organic" | "foliage" | "facets"; seed: number };
   shapes: Record<string, unknown>[];
   cut?: Record<string, unknown>[];
   mirror?: "x" | "z" | null;
@@ -227,6 +229,10 @@ export interface ObjectManifest {
   parts: PartManifest[];
   sketch: { strokes: Stroke[] };
   createdAt: number;
+  /** current look ("sketch" = as built from the drawing) */
+  style?: import("./look.ts").Style;
+  /** per-part real-world look and motion, once chosen */
+  look?: import("./look.ts").ObjectLook | null;
 }
 
 export interface Stroke {

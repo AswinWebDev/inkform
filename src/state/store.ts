@@ -1,5 +1,7 @@
 import { create } from "zustand";
 import type { Ambiguity, Finish, ObjectManifest, PartManifest, Stroke } from "../../shared/plan.ts";
+import { expandLinked, paramLinks } from "../../shared/links.ts";
+import type { ObjectLook, Style } from "../../shared/look.ts";
 import { api, type GenerateEvent, type ParamInfo } from "../api.ts";
 
 export type Stage = "reading" | "thinking" | "building" | "ready" | "failed";
@@ -42,6 +44,14 @@ export interface SceneObject {
   reviewing?: boolean;
   /** bumped when parts or parameters are added/removed (panels depend on it) */
   structure: number;
+  /** "make it real" look; undefined or "sketch" = as built from the drawing */
+  style?: Style;
+  /** per-part real-world look and motion, once chosen */
+  look?: ObjectLook | null;
+  /** parts and the object play their motions */
+  animate?: boolean;
+  /** a look change is being built */
+  styling?: Style;
 }
 
 export interface Selection {
@@ -73,13 +83,29 @@ interface State {
   selection: Selection | null;
   hover: { key: string; partId: string } | null;
   drawOpen: boolean;
-  drawFor: { replaceKey?: string; hint?: string } | null;
+  drawFor: { replaceKey?: string; hint?: string; addTo?: string } | null;
   past: Command[];
   future: Command[];
   toasts: Toast[];
   readOnly: boolean;
   dragging: boolean;
   focusRequest: { key: string; n: number; smooth: boolean } | null;
+  /** clean view: menus, object list and panels hidden */
+  uiHidden: boolean;
+  /** the object list shows thumbnails only */
+  railCollapsed: boolean;
+  /** the "Tap any part" hint was dismissed or has done its job */
+  hintDismissed: boolean;
+}
+
+const UI_KEY = "inkform.ui.v1";
+function loadUi(): Pick<State, "railCollapsed" | "hintDismissed"> {
+  try {
+    const v = JSON.parse(localStorage.getItem(UI_KEY) ?? "{}") as Partial<State>;
+    return { railCollapsed: v.railCollapsed === true, hintDismissed: v.hintDismissed === true };
+  } catch {
+    return { railCollapsed: false, hintDismissed: false };
+  }
 }
 
 const LS_KEY = "inkform.scene.v1";
@@ -98,10 +124,36 @@ export const useStore = create<State>(() => ({
   readOnly: false,
   dragging: false,
   focusRequest: null,
+  uiHidden: false,
+  ...loadUi(),
 }));
 
 const set = useStore.setState;
 const get = useStore.getState;
+
+function saveUi() {
+  const { railCollapsed, hintDismissed } = get();
+  try {
+    localStorage.setItem(UI_KEY, JSON.stringify({ railCollapsed, hintDismissed }));
+  } catch {
+    /* private mode */
+  }
+}
+
+export function setUiHidden(v: boolean) {
+  set({ uiHidden: v });
+}
+
+export function setRailCollapsed(v: boolean) {
+  set({ railCollapsed: v });
+  saveUi();
+}
+
+export function dismissHint() {
+  if (get().hintDismissed) return;
+  set({ hintDismissed: true });
+  saveUi();
+}
 
 export function getObject(key: string): SceneObject | undefined {
   return get().objects.find((o) => o.key === key);
@@ -152,6 +204,8 @@ function applyManifest(key: string, m: ObjectManifest) {
     values: { ...m.values, ...pickKnown(o.values, m.params) },
     strokes: m.sketch.strokes,
     structure: o.structure + 1,
+    style: m.style ?? o.style ?? "sketch",
+    look: m.look ?? o.look ?? null,
   }));
 }
 
@@ -261,6 +315,7 @@ export function chooseInterpretation(key: string, option: { label: string; descr
 
 export function select(key: string, partIds: string[]) {
   set({ selection: { key, partIds } });
+  if (partIds.length) dismissHint();
 }
 export function clearSelection() {
   set({ selection: null });
@@ -322,8 +377,15 @@ function pushParams(key: string, values: Record<string, number>) {
   void loop();
 }
 
+/** Values for repeated parts follow each other (all four legs, both wings). */
+function linked(o: SceneObject, values: Record<string, number>): Record<string, number> {
+  return expandLinked(values, paramLinks(o.parts, o.params.map((p) => p.id)));
+}
+
 /** Live change while dragging: instant locally, Blender rebuild throttled. */
-export function previewParams(key: string, values: Record<string, number>) {
+export function previewParams(key: string, raw: Record<string, number>) {
+  const cur = getObject(key);
+  const values = cur ? linked(cur, raw) : raw;
   patch(key, (o) => ({ values: { ...o.values, ...clampValues(o.params, values) } }));
   const o = getObject(key);
   if (!o) return;
@@ -357,10 +419,11 @@ function clampValues(params: ParamInfo[], values: Record<string, number>) {
 }
 
 /** Commits an edit (end of drag, preset, undo...) and records it for undo. */
-export function commitParams(key: string, before: Record<string, number>, after: Record<string, number>, recordIt = true) {
+export function commitParams(key: string, rawBefore: Record<string, number>, rawAfter: Record<string, number>, recordIt = true) {
   const o = getObject(key);
   if (!o) return;
-  const clean = clampValues(o.params, after);
+  const before = linked(o, rawBefore);
+  const clean = clampValues(o.params, linked(o, rawAfter));
   patch(key, (cur) => ({ values: { ...cur.values, ...clean } }));
   pushParams(key, clean);
   const changed = Object.keys(clean).some((k) => clean[k] !== before[k]);
@@ -483,9 +546,22 @@ export async function duplicateObject(key: string) {
 export async function remix(key: string, instruction: string, partIds: string[]) {
   const o = getObject(key);
   if (!o?.id || o.remixing) return;
-  patch(key, () => ({ remixing: instruction }));
+  await runEdit(key, instruction, api.remix(o.id, instruction, partIds));
+}
+
+/** Draw on it: new lines (in the object's drawing coordinates) become new parts. */
+export async function addDrawing(key: string, strokes: [number, number][][]) {
+  const o = getObject(key);
+  if (!o?.id || o.remixing || !strokes.length) return;
+  await runEdit(key, "Adding what you drew", api.addon(o.id, strokes));
+}
+
+async function runEdit(key: string, label: string, stream: AsyncGenerator<GenerateEvent>) {
+  const o = getObject(key);
+  if (!o) return;
+  patch(key, () => ({ remixing: label }));
   try {
-    for await (const e of api.remix(o.id, instruction, partIds)) {
+    for await (const e of stream) {
       if (e.type === "remove") {
         patch(key, (cur) => ({ parts: cur.parts.filter((p) => !e.ids.includes(p.id)), structure: cur.structure + 1 }));
         set((s) => (s.selection?.key === key ? { selection: { key, partIds: s.selection.partIds.filter((id) => !e.ids.includes(id)) } } : {}));
@@ -511,6 +587,45 @@ export async function remix(key: string, instruction: string, partIds: string[])
     patch(key, () => ({ remixing: undefined }));
     persist();
   }
+}
+
+// ------------------------------------------------------------------ make it real
+
+/** Switches an object's look; Real and Low-poly are rebuilt in Blender. */
+export async function setStyle(key: string, style: Style) {
+  const o = getObject(key);
+  if (!o?.id || o.styling || (o.style ?? "sketch") === style) return;
+  patch(key, () => ({ styling: style }));
+  try {
+    const res = await api.look(o.id, style, false);
+    applyManifest(key, res.manifest);
+    patch(key, () => ({ style }));
+  } catch (err) {
+    toast((err as Error).message, "error");
+  } finally {
+    patch(key, () => ({ styling: undefined }));
+    persist();
+  }
+}
+
+/** Plays (or stops) the object's motions: spinning wheels, swaying leaves, a plane in flight. */
+export async function setAnimate(key: string, on: boolean) {
+  const o = getObject(key);
+  if (!o?.id) return;
+  if (on && !o.look) {
+    patch(key, () => ({ styling: o.style ?? "sketch" }));
+    try {
+      const res = await api.look(o.id, o.style ?? "sketch", true);
+      applyManifest(key, res.manifest);
+    } catch (err) {
+      toast((err as Error).message, "error");
+      return;
+    } finally {
+      patch(key, () => ({ styling: undefined }));
+    }
+  }
+  patch(key, () => ({ animate: on }));
+  persist();
 }
 
 // ------------------------------------------------------------------ undo / redo
@@ -566,7 +681,7 @@ export function redo() {
 
 // ------------------------------------------------------------------ drawing pad
 
-export function openDraw(opts: { replaceKey?: string; hint?: string } = {}) {
+export function openDraw(opts: { replaceKey?: string; hint?: string; addTo?: string } = {}) {
   set({ drawOpen: true, drawFor: opts });
 }
 export function closeDraw() {
