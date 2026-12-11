@@ -25,6 +25,12 @@ Repo: https://github.com/AswinWebDev/inkform (public).
   Motion math (`partMotionAt`, `objectMotionAt`) is pure and shared, so an animated export can reuse it.
 - Repeated parts (same parent + same name without position words) share controls via `shared/links.ts`,
   applied in both the browser store and `setParams` on the server.
+- Stroke clean-up (`shared/cleanup.ts`) and repeated-part layout (`server/plan/layout.ts`) run in the compiler.
+  Cleaned `paths` in shapes and a recipe's `fit` are compiler-written only (the resolver clamps `paths`). The
+  person's original strokes are never modified (Compare with drawing, Hand-drawn mode). `plan.clean` (default
+  true) selects Clean / Hand-drawn; recompiles must respect it (`newBBoxCache(view, clean)`).
+- "Real shape" (`server/llm/real.ts`): the model only describes pieces in fractions of the part's box;
+  `server/plan/real.ts` clamps them and builds fixed primitives. Keep it that way.
 - Transform math must stay identical between server/Blender and browser (`shared/transform.ts`; Blender Euler
   "XYZ" == three.js order "ZYX"; plan frame X right, Y up, Z toward viewer; Blender point = (x, -z, y)).
 - Commit/push only when the user asks.
