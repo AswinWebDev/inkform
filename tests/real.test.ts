@@ -158,6 +158,29 @@ test("grids are bounded: at most 10 shapes and a 24-copy array per piece", () =>
   assert.ok(out.shapes.length > 0 && JSON.stringify(out).length < 20000);
 });
 
+test("a spacebar over the front row gets its own row; the case under the keys changes nothing", () => {
+  const spacebar = { name: "Spacebar", shape: "box", at: [0.5, 0.85, 0.92], size: [0.5, 0.3, 0.12], color: "#333333" };
+  const spec = parseRealSpec({ ...keyboardSpec, components: [...keyboardSpec.components, spacebar] }, new Set())!;
+  const [, keys, space] = spec.components;
+  const keyDepth = Math.min(keys!.size[2], (0.86 * keys!.grid!.span[2]) / 4); // a key is never deeper than its row pitch
+  const keyFront = keys!.at[2] + keys!.grid!.span[2] / 2 + keyDepth / 2;
+  const spaceBack = space!.at[2] - space!.size[2] / 2;
+  assert.ok(keyFront < spaceBack, `key rows end at ${keyFront.toFixed(3)}, before the spacebar at ${spaceBack.toFixed(3)}`);
+  assert.equal(keys!.grid!.count[2], 5, "the rows stay");
+  assert.deepEqual(keys!.grid!.span[0], 0.9, "the columns are untouched");
+  assert.deepEqual(space!.at, [0.5, 0.85, 0.92], "the spacebar stays where the model put it");
+  // without the spacebar, the keys are exactly what the model said
+  const plain = parseRealSpec(keyboardSpec, new Set())!.components[1]!;
+  assert.deepEqual([plain.at, plain.grid!.span], [[0.5, 0.85, 0.45], [0.9, 0, 0.7]]);
+  // and through the whole rebuild: the built key rows and the built spacebar don't intersect
+  const obj = computerObject();
+  const before = boxes(obj);
+  applyRealSpec(obj, "keyboard", parseRealSpec({ ...keyboardSpec, components: [...keyboardSpec.components, spacebar] }, new Set(obj.plan.parts.map((p) => p.id)))!, before);
+  const after = boxes(obj);
+  const [k, sp] = [after.get("keyboard_keys")!, after.get("keyboard_spacebar")!];
+  assert.ok(k.z1 < sp.z0, `built key rows end at z ${k.z1.toFixed(3)}, the spacebar starts at ${sp.z0.toFixed(3)}`);
+});
+
 function unionAll(bs: Box3[]): Box3 {
   return bs.reduce((a, b) => ({ x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1), z0: Math.min(a.z0, b.z0), z1: Math.max(a.z1, b.z1) }));
 }

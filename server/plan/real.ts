@@ -94,6 +94,7 @@ export function parseRealSpec(raw: unknown, knownParts: Set<string>): RealSpec |
     });
   }
   if (!comps.length) return null;
+  makeRoom(comps);
   const size = vec(raw.size, [1, 1, 1], 0.1, 100000);
   return {
     what: String(raw.what ?? "").slice(0, 60),
@@ -104,6 +105,55 @@ export function parseRealSpec(raw: unknown, knownParts: Set<string>): RealSpec |
     replaces: (Array.isArray(raw.replaces) ? raw.replaces.map(String) : []).filter((id) => knownParts.has(id)).slice(0, 12),
     components: comps,
   };
+}
+
+/** extent of a component along one axis, in box fractions (a grid's copies included) */
+function extent(c: RealComponent, a: number): [number, number] {
+  const n = c.grid?.count[a] ?? 1;
+  const span = n > 1 ? c.grid!.span[a]! : 0;
+  const s = span > 0 ? Math.min(c.size[a]!, (0.86 * span) / (n - 1)) : c.size[a]!;
+  return [c.at[a]! - span / 2 - s / 2, c.at[a]! + span / 2 + s / 2];
+}
+
+/**
+ * Copies never run through another piece of the same thing: when a piece sits over
+ * one end of a grid (a keyboard's spacebar over the front row of keys), the grid is
+ * squeezed back along that axis so the piece gets its own row. A piece that covers the
+ * grid's middle on every axis (the case under the keys) is left alone, and a grid is
+ * never squeezed below half its size.
+ */
+export function makeRoom(comps: RealComponent[]): void {
+  for (const g of comps) {
+    if (!g.grid) continue;
+    for (const s of comps) {
+      if (s === g) continue;
+      const overlap = [0, 1, 2].every((a) => {
+        const [g0, g1] = extent(g, a);
+        const [s0, s1] = extent(s, a);
+        return Math.min(g1, s1) - Math.max(g0, s0) > 1e-3;
+      });
+      if (!overlap) continue;
+      let best: { a: number; k: number; hiEnd: boolean } | null = null;
+      for (let a = 0; a < 3; a++) {
+        const n = g.grid.count[a]!;
+        if (n < 2 || g.grid.span[a]! <= 0) continue;
+        const [g0, g1] = extent(g, a);
+        const [s0, s1] = extent(s, a);
+        if (s0 <= g.at[a]! && g.at[a]! <= s1) continue;
+        const hiEnd = (s0 + s1) / 2 > g.at[a]!;
+        const pitch = g.grid.span[a]! / (n - 1);
+        const gap = Math.max(pitch - Math.min(g.size[a]!, 0.86 * pitch), 0.005);
+        const k = (hiEnd ? s0 - gap - g0 : g1 - s1 - gap) / (g1 - g0);
+        if (k >= 0.5 && k < 1 && (!best || k > best.k)) best = { a, k, hiEnd };
+      }
+      if (!best) continue;
+      const { a, k, hiEnd } = best;
+      const anchor = hiEnd ? extent(g, a)[0] : extent(g, a)[1];
+      g.at[a] = anchor + (g.at[a]! - anchor) * k;
+      g.grid.span[a] = g.grid.span[a]! * k;
+      g.size[a] = g.size[a]! * k;
+    }
+  }
 }
 
 // ------------------------------------------------------------------ boxes
