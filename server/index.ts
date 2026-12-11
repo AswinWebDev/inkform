@@ -6,6 +6,7 @@ import { blender, shutdownBlender } from "./blender/pool.ts";
 import { env, ROOT } from "./env.ts";
 import { prewarmPanels, streamPanel } from "./llm/panel.ts";
 import { addDrawn, remix } from "./llm/remix.ts";
+import { editPart, PART_OPS, revert, snapshot, type PartOp } from "./edit.ts";
 import { exportObject, friendlyError, generate, setMaterial, setParams, setStyle, type JobEvent } from "./pipeline.ts";
 import { STYLES, type Style } from "../shared/look.ts";
 import { normalizeStrokes, type RawStroke } from "../shared/geometry.ts";
@@ -156,8 +157,10 @@ app.post("/api/objects/:id/remix", async (req, res) => {
   if (!allowGeneration(req)) return void res.status(429).json({ error: "You've made a lot of changes this hour. Try again a bit later." });
   const partIds = Array.isArray(req.body?.partIds) ? (req.body.partIds as unknown[]).map(String).slice(0, 12) : [];
   const out = ndjson(res);
+  const from = snapshot(obj);
   try {
     await remix(obj, instruction, partIds, (e) => out.send(e));
+    out.send({ type: "snap", from, to: snapshot(obj) });
   } catch (err) {
     console.error("[remix]", err);
     out.send({ type: "error", message: friendlyError(err) });
@@ -176,10 +179,41 @@ app.post("/api/objects/:id/look", async (req, res) => {
     return void res.status(429).json({ error: "You've made a lot of changes this hour. Try again a bit later." });
   }
   try {
-    res.json({ manifest: await setStyle(obj, style, needLook) });
+    const from = snapshot(obj);
+    const m = await setStyle(obj, style, needLook);
+    res.json({ manifest: m, snap: { from, to: snapshot(obj) } });
   } catch (err) {
     console.error("[look]", err);
     res.status(500).json({ error: friendlyError(err) });
+  }
+});
+
+/** Part edits: delete, hide, show, duplicate, mirror, match (copy a sibling's shape). */
+app.post("/api/objects/:id/parts/:pid", async (req, res) => {
+  const obj = getObject(req.params.id);
+  if (!obj || obj.status !== "ready") return void res.status(404).json({ error: "Not found" });
+  const op = (PART_OPS as readonly string[]).includes(req.body?.op) ? (req.body.op as PartOp) : null;
+  if (!op) return void res.status(400).json({ error: "Unknown edit" });
+  const from = typeof req.body?.from === "string" ? req.body.from : undefined;
+  try {
+    res.json(await editPart(obj, req.params.pid, op, from));
+  } catch (err) {
+    const msg = (err as Error).message;
+    console.warn("[part edit]", msg);
+    res.status(400).json({ error: /^[A-Z]/.test(msg) && msg.length < 120 ? msg : friendlyError(err) });
+  }
+});
+
+/** Undo / redo of a structural edit: restore a snapshot. */
+app.post("/api/objects/:id/revert", async (req, res) => {
+  const obj = getObject(req.params.id);
+  if (!obj || obj.status !== "ready") return void res.status(404).json({ error: "Not found" });
+  try {
+    res.json({ manifest: await revert(obj, String(req.body?.snap ?? "")) });
+  } catch (err) {
+    const msg = (err as Error).message;
+    console.warn("[revert]", msg);
+    res.status(400).json({ error: /^[A-Z]/.test(msg) && msg.length < 120 ? msg : friendlyError(err) });
   }
 });
 
@@ -200,8 +234,10 @@ app.post("/api/objects/:id/addon", async (req, res) => {
   if (!strokes.length) return void res.status(400).json({ error: "Draw a few lines first." });
   if (!allowGeneration(req)) return void res.status(429).json({ error: "You've made a lot of changes this hour. Try again a bit later." });
   const out = ndjson(res);
+  const from = snapshot(obj);
   try {
     await addDrawn(obj, strokes, (e) => out.send(e));
+    out.send({ type: "snap", from, to: snapshot(obj) });
   } catch (err) {
     console.error("[addon]", err);
     out.send({ type: "error", message: friendlyError(err) });

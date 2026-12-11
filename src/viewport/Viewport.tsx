@@ -128,11 +128,15 @@ function CameraRig() {
   const focus = useStore((s) => s.focusRequest);
   const frame = (key: string, smooth = true) => {
     const controls = ref.current;
-    const o = useStore.getState().objects.find((x) => x.key === key);
+    // "*" frames every object in the scene
+    const all = key === "*";
+    const list = useStore.getState().objects.filter((x) => (all ? x.status !== "failed" : x.key === key));
+    const o = list[0];
     if (!controls || !o) return;
-    const g = objectGroups.get(key);
     const box = new THREE.Box3();
-    if (g && o.parts.length) {
+    for (const obj of list) {
+      const g = objectGroups.get(obj.key);
+      if (!g || !obj.parts.length) continue;
       g.updateWorldMatrix(true, true);
       g.traverse((c) => {
         const m = c as THREE.Mesh;

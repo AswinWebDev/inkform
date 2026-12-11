@@ -70,7 +70,11 @@ type Command =
   | { t: "material"; key: string; partIds: string[]; before: { color: string; finish: Finish }[]; after: { color?: string; finish?: Finish } }
   | { t: "transform"; key: string; before: Transform3; after: Transform3 }
   | { t: "add"; object: SceneObject; index: number }
-  | { t: "remove"; object: SceneObject; index: number };
+  | { t: "remove"; object: SceneObject; index: number }
+  /** a server-side structural edit (remix, Draw on it, part edit, look): undo restores a snapshot */
+  | { t: "structure"; key: string; from: string; to: string }
+  /** Redraw: the rebuilt object replaced the old one */
+  | { t: "replace"; key: string; before: SceneObject; after: SceneObject };
 
 export interface Toast {
   id: number;
@@ -256,14 +260,24 @@ export async function generate(rawStrokes: RawStroke[], padSize: [number, number
       throw new Error("The connection closed before the model finished. Your drawing is safe.");
     }
     patch(key, () => ({ reviewing: false }));
-    if (o?.status === "ready" && !replacing) record({ t: "add", object: getObject(key)!, index: get().objects.findIndex((x) => x.key === key) });
+    const done = getObject(key);
+    if (done?.status === "ready" && !replacing) record({ t: "add", object: done, index: get().objects.findIndex((x) => x.key === key) });
+    if (done?.status === "ready" && replacing) record({ t: "replace", key, before: replacing, after: done });
+    if (done?.status === "failed" && replacing) keepOld(key, replacing, done.error);
   } catch (err) {
     const cur = getObject(key);
     // a dropped connection after the object is ready only loses the second opinion
     if (cur?.status === "ready") patch(key, () => ({ reviewing: false }));
+    else if (replacing) keepOld(key, replacing, (err as Error).message);
     else patch(key, () => ({ status: "failed", stage: "failed", error: (err as Error).message, reviewing: false }));
   }
   persist();
+}
+
+/** A failed Redraw never loses the object: the previous version comes back. */
+function keepOld(key: string, old: SceneObject, error?: string) {
+  set((s) => ({ objects: s.objects.map((o) => (o.key === key ? old : o)) }));
+  toast(`Couldn't rebuild that drawing, so your previous version is back. ${error ?? ""}`.trim(), "error");
 }
 
 function handleEvent(key: string, e: GenerateEvent) {
@@ -517,7 +531,10 @@ export function removeObject(key: string) {
   const o = get().objects[index];
   if (!o) return;
   set((s) => ({ objects: s.objects.filter((x) => x.key !== key), selection: s.selection?.key === key ? null : s.selection }));
-  if (o.status === "ready") record({ t: "remove", object: o, index });
+  if (o.status === "ready") {
+    record({ t: "remove", object: o, index });
+    toast(`Deleted ${o.title || "the object"} · ⌘Z to undo`, "success");
+  }
   persist();
 }
 
@@ -577,10 +594,63 @@ async function runEdit(key: string, label: string, stream: AsyncGenerator<Genera
         toast(e.summary, "success");
         const added = e.manifest.parts.filter((p) => !o.parts.some((q) => q.id === p.id));
         if (added[0]) select(key, [added[0].id]);
+      } else if (e.type === "snap") {
+        record({ t: "structure", key, from: e.from, to: e.to });
       } else if (e.type === "error") {
         toast(e.message, "error");
       }
     }
+  } catch (err) {
+    toast((err as Error).message, "error");
+  } finally {
+    patch(key, () => ({ remixing: undefined }));
+    persist();
+  }
+}
+
+// ------------------------------------------------------------------ part edits
+
+export type PartOp = "delete" | "hide" | "show" | "duplicate" | "mirror" | "match";
+
+const OP_LABEL: Record<PartOp, string> = {
+  delete: "Deleting",
+  hide: "Hiding",
+  show: "Showing",
+  duplicate: "Copying",
+  mirror: "Mirroring",
+  match: "Copying the shape",
+};
+
+/** Delete, hide, show, duplicate, mirror or match a part; always undoable. */
+export async function editPart(key: string, partId: string, op: PartOp, from?: string) {
+  const o = getObject(key);
+  if (!o?.id || o.remixing) return;
+  const name = o.parts.find((p) => p.id === partId)?.name ?? "part";
+  patch(key, () => ({ remixing: `${OP_LABEL[op]} ${name.toLowerCase()}…` }));
+  try {
+    const res = await api.partEdit(o.id, partId, op, from);
+    applyManifest(key, res.manifest);
+    record({ t: "structure", key, from: res.snap.from, to: res.snap.to });
+    if (op === "delete") {
+      select(key, []);
+      toast(`Deleted ${name.toLowerCase()} · ⌘Z to undo`, "success");
+    } else if (res.select) select(key, [res.select]);
+  } catch (err) {
+    toast((err as Error).message, "error");
+  } finally {
+    patch(key, () => ({ remixing: undefined }));
+    persist();
+  }
+}
+
+async function restoreSnap(key: string, snap: string) {
+  const o = getObject(key);
+  if (!o?.id) return;
+  patch(key, () => ({ remixing: "Undoing…" }));
+  try {
+    const res = await api.revert(o.id, snap);
+    applyManifest(key, res.manifest);
+    set((s) => (s.selection?.key === key ? { selection: { key, partIds: s.selection.partIds.filter((id) => res.manifest.parts.some((p) => p.id === id)) } } : {}));
   } catch (err) {
     toast((err as Error).message, "error");
   } finally {
@@ -600,6 +670,7 @@ export async function setStyle(key: string, style: Style) {
     const res = await api.look(o.id, style, false);
     applyManifest(key, res.manifest);
     patch(key, () => ({ style }));
+    record({ t: "structure", key, from: res.snap.from, to: res.snap.to });
   } catch (err) {
     toast((err as Error).message, "error");
   } finally {
@@ -654,6 +725,14 @@ function apply(cmd: Command, dir: "undo" | "redo") {
       if (dir === "undo") set((s) => ({ objects: insertAt(s.objects, cmd.object, cmd.index) }));
       else set((s) => ({ objects: s.objects.filter((o) => o.key !== cmd.object.key) }));
       break;
+    case "structure":
+      void restoreSnap(cmd.key, dir === "undo" ? cmd.from : cmd.to);
+      break;
+    case "replace": {
+      const o = dir === "undo" ? cmd.before : cmd.after;
+      set((s) => ({ objects: s.objects.map((x) => (x.key === cmd.key ? o : x)) }));
+      break;
+    }
   }
 }
 

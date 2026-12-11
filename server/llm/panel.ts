@@ -17,6 +17,7 @@ import type { Param } from "../../shared/plan.ts";
 import { env } from "../env.ts";
 import { paramUsage } from "../plan/resolve.ts";
 import { objectDir, type StoredObject } from "../store.ts";
+import { repairPanel } from "./panel-repair.ts";
 import { chatStream } from "./venice.ts";
 
 const nullRenderers = new Proxy({}, { get: () => () => null }) as RendererMap;
@@ -29,7 +30,7 @@ function prompt() {
 const parser = createParser(library.toJSONSchema(), "Panel");
 
 /** Bump when the panel prompt changes, so cached panels are composed again. */
-const PANEL_VERSION = 2;
+const PANEL_VERSION = 3;
 const memo = new Map<string, string>();
 const inflight = new Map<string, Promise<string>>();
 
@@ -205,7 +206,7 @@ async function generatePanel(obj: StoredObject, caps: Capabilities, onChunk: (t:
   } catch (err) {
     console.warn(`[panel] ${env.modelUi} failed: ${(err as Error).message}`);
   }
-  const program = stripFences(text);
+  const program = repairPanel(stripFences(text), new Map(obj.plan.parts.map((p) => [p.id, p.name])));
   const check = checkPanel(program, caps);
   if (check.ok) {
     if (check.problems.length) console.warn(`[panel ${obj.id}] minor issues: ${check.problems.slice(0, 4).join("; ")}`);

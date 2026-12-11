@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { DrawPad } from "./draw/DrawPad.tsx";
 import { EXPORT_FORMATS, exportScene, type ExportFormat } from "./export.ts";
 import {
+  clearScene,
   clearSelection,
   closeDraw,
+  editPart,
   duplicateObject,
   loadSharedScene,
   redo,
   removeObject,
+  requestFocus,
   restoreLocal,
   setUiHidden,
   shareScene,
@@ -40,6 +43,11 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
         <span className="brand-tag">draw it · Blender builds it · tap to tweak</span>
       </a>
       <div className="topbar-actions">
+        {hasReady ? (
+          <button type="button" className="tool" onClick={() => requestFocus("*")} title="Show everything (F)" aria-label="Show everything">
+            <Icon name="frame" />
+          </button>
+        ) : null}
         {hasReady ? (
           <button type="button" className="tool" onClick={() => setUiHidden(true)} title="Hide menus for a clean view (H)">
             <Icon name="focus" />
@@ -198,8 +206,12 @@ export function App() {
       } else if (e.key === "Escape") {
         clearSelection();
         closeDraw();
-      } else if ((e.key === "Delete" || e.key === "Backspace") && s.selection && s.selection.partIds.length === 0 && !s.readOnly) {
-        removeObject(s.selection.key);
+      } else if ((e.key === "Delete" || e.key === "Backspace") && s.selection && !s.readOnly) {
+        // the selected part goes; the whole object only when the object itself is selected
+        if (s.selection.partIds.length) void editPart(s.selection.key, s.selection.partIds[0]!, "delete");
+        else removeObject(s.selection.key);
+      } else if (e.key.toLowerCase() === "f" && !mod) {
+        requestFocus("*");
       } else if (e.key.toLowerCase() === "h" && !mod) {
         setUiHidden(!s.uiHidden);
       } else if (e.key.toLowerCase() === "d" && !mod && s.selection && !s.readOnly) {

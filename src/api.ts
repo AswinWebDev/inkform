@@ -18,7 +18,13 @@ export type GenerateEvent =
   | { type: "ambiguity"; ambiguity: NonNullable<ObjectManifest["ambiguity"]> }
   | { type: "remove"; ids: string[] }
   | { type: "done"; summary: string; manifest: ObjectManifest }
+  | { type: "snap"; from: string; to: string }
   | { type: "error"; message: string };
+
+export interface Snap {
+  from: string;
+  to: string;
+}
 
 async function errorText(res: Response): Promise<string> {
   try {
@@ -89,7 +95,10 @@ export const api = {
     ),
   remix: (id: string, instruction: string, partIds: string[]) => streamEvents(`/api/objects/${id}/remix`, { instruction, partIds }),
   addon: (id: string, strokes: [number, number][][]) => streamEvents(`/api/objects/${id}/addon`, { strokes }),
-  look: (id: string, style: string, animate: boolean) => postJson<{ manifest: ObjectManifest }>(`/api/objects/${id}/look`, { style, animate }),
+  look: (id: string, style: string, animate: boolean) => postJson<{ manifest: ObjectManifest; snap: Snap }>(`/api/objects/${id}/look`, { style, animate }),
+  partEdit: (id: string, partId: string, op: string, from?: string) =>
+    postJson<{ manifest: ObjectManifest; snap: Snap; select: string | null }>(`/api/objects/${id}/parts/${encodeURIComponent(partId)}`, { op, from }),
+  revert: (id: string, snap: string) => postJson<{ manifest: ObjectManifest }>(`/api/objects/${id}/revert`, { snap }),
   clone: (id: string) => postJson<{ manifest: ObjectManifest }>(`/api/objects/${id}/clone`, {}),
   saveScene: (scene: unknown) => postJson<{ id: string }>("/api/scenes", { scene }),
   loadScene: (id: string) => getJson<{ id: string; createdAt: number; scene: unknown }>(`/api/scenes/${id}`),

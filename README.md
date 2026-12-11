@@ -63,6 +63,15 @@ tails wag, and the whole object can fly, float, swim or hop.
 - **Repeated parts move together.** Four legs drawn separately share their controls, so one leg's length
   slider lengthens every leg (`shared/links.ts`).
 
+## Part tools and undo
+
+Tap a part and its toolbar acts on that part: hide, duplicate, mirror to the other side, **Match** (copy the
+shape of another part, e.g. straighten a wobbly leg by copying a straight one) and delete. `⌫` deletes the
+selected part. Every structural edit (part edits, remix, Draw on it, looks) is undoable: the server keeps
+snapshots per object (`server/edit.ts`) and `⌘Z` restores them. A failed Redraw brings the previous version
+back. Generated panels are repaired before use (`server/llm/panel-repair.ts`): unbalanced brackets are closed,
+buttons without an action are dropped and jump-to-part buttons are always labelled "Edit <part>".
+
 ## Export and clean view
 
 **Export** downloads the selected object or the whole scene as GLB, USDZ (iPhone AR), OBJ or STL, written
@@ -150,7 +159,6 @@ scripts/        Smoke tests, evaluation, fixture generator
 - One drawing is one view; depth is inferred. Front views of things that point at you (a snowman's nose)
   are sometimes built sideways.
 - Remix ("Add a wingtip tank") writes new geometry from coordinates, so placement can be approximate.
-- Remix and "Draw on it" edits are not part of the undo history yet; nor are look changes.
 - Animations play in the browser; exported files are static for now.
 
 ## Credits

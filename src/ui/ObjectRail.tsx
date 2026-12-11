@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { normalizeStrokes } from "../../shared/geometry.ts";
-import { chooseInterpretation, openDraw, removeObject, requestFocus, retry, select, setRailCollapsed, useStore, type SceneObject } from "../state/store.ts";
+import { chooseInterpretation, clearScene, openDraw, removeObject, requestFocus, retry, select, setRailCollapsed, useStore, type SceneObject } from "../state/store.ts";
 
 /** Picking an object in the list selects it and turns the camera to it. */
 function pick(o: SceneObject) {
@@ -201,6 +201,17 @@ export function ObjectRail() {
           <Icon name="chevl" size={16} />
         </button>
       </div>
+      {!readOnly && objects.length > 1 ? (
+        <button
+          type="button"
+          className="start-over"
+          onClick={() => {
+            if (window.confirm(`Start over? This removes all ${objects.length} objects from your scene.`)) clearScene();
+          }}
+        >
+          <Icon name="restart" size={13} /> Start over
+        </button>
+      ) : null}
       <div className="rail-list">
         {objects.map((o) => (
           <Card key={o.key} o={o} selected={selection?.key === o.key} newest={o.key === newest} />

@@ -36,7 +36,7 @@ function geometryKey(c: ConcretePart): string {
 
 /** Serialises Blender builds per object so parts land in order. */
 const chains = new Map<string, Promise<unknown>>();
-function enqueue<T>(objId: string, task: () => Promise<T>): Promise<T> {
+export function enqueue<T>(objId: string, task: () => Promise<T>): Promise<T> {
   const prev = chains.get(objId) ?? Promise.resolve();
   const next = prev.then(task, task);
   chains.set(

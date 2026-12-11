@@ -1620,3 +1620,43 @@ button:disabled {
 .tool.animate.on {
   border-color: var(--ink);
 }
+
+/* ------------------------------------------------------------- part tools */
+.part-tools {
+  align-items: center;
+}
+.part-tools .part-delete {
+  margin-left: auto;
+}
+.match-menu {
+  left: 0;
+  right: auto;
+  width: 240px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.menu-title {
+  margin: 2px 8px 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.start-over {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: color-mix(in srgb, var(--card) 80%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+.start-over:hover {
+  color: var(--err);
+  background: #fde6e3;
+}

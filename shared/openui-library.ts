@@ -152,6 +152,8 @@ export const PANEL_PROMPT_OPTIONS = {
     "Paint: 4 to 6 swatches suited to the part; include the part's current colour first.",
     "One-tap ideas go in a final Section \"Try\" with two Chips rows. Row \"Presets\": 1 to 3 @SetParams presets using only listed ids within their ranges (and @Select to a closely related part only when useful). Row \"Add to it\": 3 or 4 @Remix ideas that ADD something new that suits THIS object and part, the way its owner would want: a plane gets \"Landing wheels\", \"Propeller\", \"Wingtip lights\"; tree leaves get \"Apples\", \"Bird's nest\", \"Blossoms\"; a table gets \"Drawer\", \"Tablecloth\". Each instruction says what to add and where, e.g. @Remix(\"Add two small landing wheels under the body\").",
     "Labels: 1-3 words, sentence case. Hints: at most 6 words.",
+    "Chip takes exactly two arguments: Chip(label, action). A @Select chip only jumps to another part, so label it \"Edit <part>\"; never promise a change it does not make.",
+    "Close every bracket: each Chip(...) ends with ) before the list's ].",
     "Keep it compact: at most 4 Sections.",
   ],
   examples: [

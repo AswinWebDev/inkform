@@ -1,5 +1,6 @@
 import { Renderer } from "@openuidev/react-lang";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { familyName } from "../../shared/links.ts";
 import { api } from "../api.ts";
 import { STYLES, STYLE_LABELS } from "../../shared/look.ts";
 import { library, PanelTarget } from "../openui/components.tsx";
@@ -8,6 +9,7 @@ import {
   clearSelection,
   dismissHint,
   duplicateObject,
+  editPart,
   openDraw,
   remix,
   removeObject,
@@ -75,6 +77,75 @@ function stripFence(t: string) {
   return t.replace(/^```[a-z-]*\s*/i, "").replace(/```\s*$/, "");
 }
 
+/** Tools for the selected part(s): they act on the part, never on the whole object. */
+function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
+  const readOnly = useStore((s) => s.readOnly);
+  const [matching, setMatching] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!matching) return;
+    const close = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setMatching(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [matching]);
+  if (readOnly) return null;
+  const id = partIds[0]!;
+  const part = o.parts.find((p) => p.id === id);
+  if (!part) return null;
+  const busy = !!o.remixing;
+  const fam = familyName(part.name);
+  // parts to copy a shape from: same kind first (the other legs), then the rest
+  const sources = o.parts
+    .filter((p) => p.id !== id)
+    .sort((a, b) => Number(familyName(b.name) === fam) - Number(familyName(a.name) === fam))
+    .slice(0, 10);
+  return (
+    <div className="obj-tools part-tools" role="toolbar" aria-label="Part tools">
+      <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, part.visible ? "hide" : "show")} title={part.visible ? "Hide this part" : "Show this part"}>
+        <Icon name={part.visible ? "eyeoff" : "eye"} />
+      </button>
+      <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, "duplicate")} title="Duplicate this part">
+        <Icon name="copy" />
+      </button>
+      <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, "mirror")} title={part.mirror ? "Remove the mirrored copy" : "Mirror to the other side"}>
+        <Icon name="mirror" />
+      </button>
+      <div className="menu-wrap" ref={ref}>
+        <button type="button" className={`tool ${matching ? "on" : ""}`} disabled={busy || !sources.length} onClick={() => setMatching(!matching)} title="Make this part the same shape as another part">
+          <Icon name="match" />
+          <span className="label">Match</span>
+        </button>
+        {matching ? (
+          <div className="menu match-menu" role="menu">
+            <p className="menu-title">Copy the shape of…</p>
+            {sources.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                role="menuitem"
+                className="menu-item"
+                onClick={() => {
+                  setMatching(false);
+                  void editPart(o.key, id, "match", p.id);
+                }}
+              >
+                <strong>{p.name}</strong>
+                {familyName(p.name) === fam ? <span>same kind</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <button type="button" className="tool danger part-delete" disabled={busy || o.parts.length <= 1} onClick={() => void editPart(o.key, id, "delete")} title="Delete this part (⌫)">
+        <Icon name="trash" />
+        <span className="label">Delete part</span>
+      </button>
+    </div>
+  );
+}
+
 function ObjectTools({ o }: { o: SceneObject }) {
   const readOnly = useStore((s) => s.readOnly);
   if (readOnly) return null;
@@ -101,7 +172,7 @@ function ObjectTools({ o }: { o: SceneObject }) {
       <a className="tool" href={o.id ? `/api/objects/${o.id}/export.blend` : undefined} title="Open in Blender (.blend)" download>
         <Icon name="blender" />
       </a>
-      <button type="button" className="tool danger" onClick={() => removeObject(o.key)} title="Delete (⌫)">
+      <button type="button" className="tool danger" onClick={() => removeObject(o.key)} title="Delete the whole object (⌫)">
         <Icon name="trash" />
       </button>
     </div>
@@ -241,8 +312,8 @@ export function Inspector() {
           <Icon name="close" size={15} />
         </button>
       </nav>
-      <ObjectTools o={o} />
-      <LookBar o={o} />
+      {partIds.length ? <PartTools o={o} partIds={partIds} /> : <ObjectTools o={o} />}
+      {partIds.length ? null : <LookBar o={o} />}
       {remixing ? (
         <div className="remix-banner">
           <Spinner /> <span>{remixing}</span>
