@@ -7,7 +7,8 @@ import * as THREE from "three";
 import { effectiveObjectMotion, effectivePartMotion, objectMotionAt } from "../shared/look.ts";
 import { computeTransforms } from "../shared/transform.ts";
 import { getObject, useStore, type SceneObject } from "./state/store.ts";
-import { animatedMatrix, phaseOf } from "./viewport/PartNode.tsx";
+import { spinRotors, type RotorPart, type V3 } from "../shared/rotor.ts";
+import { animatedMatrix, baseMatrix, mirrorOf, phaseOf, rotorMatrix } from "./viewport/PartNode.tsx";
 import { objectGroups } from "./viewport/registry.ts";
 
 export type ExportFormat = "glb" | "usdz" | "obj" | "stl" | "blend";
@@ -76,45 +77,62 @@ function motionClips(root: THREE.Group, objects: { o: SceneObject; copy: THREE.O
     }
     // part motions
     const transforms = computeTransforms(o.parts.map((p) => ({ id: p.id, ...p.xf })), o.values);
-    for (const p of o.parts) {
-      const pm = effectivePartMotion(o.look?.parts[p.id], o.motion, p.id);
-      const t0 = transforms.get(p.id);
-      if (pm.kind === "none" || !t0) continue;
+    const info = o.parts.map((p) => {
       // the part's node and its mirrored twin (meshes carry their part id; names were made friendly)
       const nodes: THREE.Object3D[] = [];
       copy.traverse((c) => {
         if ((c as THREE.Mesh).isMesh && c.userData.partId === p.id) nodes.push(c);
       });
-      if (!nodes.length) continue;
       const geoBox = new THREE.Box3();
-      nodes[0]!.traverse((c) => {
+      nodes[0]?.traverse((c) => {
         const g = (c as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
         if (g) {
           if (!g.boundingBox) g.computeBoundingBox();
           geoBox.union(g.boundingBox!);
         }
       });
+      return { p, nodes, geoBox, t0: transforms.get(p.id), pm: effectivePartMotion(o.look?.parts[p.id], o.motion, p.id) };
+    });
+    // the same rotors the viewer plays (a fan's blades turn about its hub)
+    const rotorParts: RotorPart[] = [];
+    for (const { p, nodes, geoBox, t0, pm } of info) {
+      if (!t0 || !nodes.length || geoBox.isEmpty()) continue;
+      const box = new THREE.Box3();
+      for (const node of nodes) {
+        const m = baseMatrix(t0, new THREE.Matrix4());
+        const mir = mirrorOf(node);
+        if (mir) m.premultiply(mir);
+        box.union(geoBox.clone().applyMatrix4(m));
+      }
+      rotorParts.push({ id: p.id, on: p.on, lo: box.min.toArray() as V3, hi: box.max.toArray() as V3, motion: pm, fixedAxis: !!o.motion?.parts?.[p.id]?.axis });
+    }
+    const rotors = spinRotors(rotorParts);
+    for (const { p, nodes, geoBox, t0, pm } of info) {
+      const rotor = rotors.get(p.id);
+      if ((pm.kind === "none" && !rotor) || !t0 || !nodes.length) continue;
       const centre = geoBox.isEmpty() ? new THREE.Vector3() : geoBox.getCenter(new THREE.Vector3());
       const size = geoBox.isEmpty() ? 0.2 : geoBox.getSize(new THREE.Vector3()).length() / 2;
       const n = Math.round(duration * FPS);
-      const times: number[] = [];
-      const pos: number[] = [];
-      const quat: number[] = [];
-      const scl: number[] = [];
       const m = new THREE.Matrix4();
       const P = new THREE.Vector3();
       const Q = new THREE.Quaternion();
       const S = new THREE.Vector3();
-      for (let i = 0; i <= n; i++) {
-        const t = i / FPS;
-        animatedMatrix(t0, pm, t, phaseOf(p.id), centre, size, m);
-        m.decompose(P, Q, S);
-        times.push(t);
-        pos.push(P.x, P.y, P.z);
-        quat.push(Q.x, Q.y, Q.z, Q.w);
-        scl.push(S.x, S.y, S.z);
-      }
       for (const [k, node] of nodes.entries()) {
+        const mir = rotor ? mirrorOf(node) : undefined;
+        const times: number[] = [];
+        const pos: number[] = [];
+        const quat: number[] = [];
+        const scl: number[] = [];
+        for (let i = 0; i <= n; i++) {
+          const t = i / FPS;
+          if (rotor) rotorMatrix(t0, rotor, t, m, mir);
+          else animatedMatrix(t0, pm, t, phaseOf(p.id), centre, size, m);
+          m.decompose(P, Q, S);
+          times.push(t);
+          pos.push(P.x, P.y, P.z);
+          quat.push(Q.x, Q.y, Q.z, Q.w);
+          scl.push(S.x, S.y, S.z);
+        }
         node.name = `o${index}_${p.id}_${k}`;
         tracks.push(new THREE.VectorKeyframeTrack(`${node.name}.position`, times, pos));
         tracks.push(new THREE.QuaternionKeyframeTrack(`${node.name}.quaternion`, times, quat));

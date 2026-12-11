@@ -131,7 +131,9 @@ app.post("/api/objects/:id/material", async (req, res) => {
   const color = typeof req.body?.color === "string" ? req.body.color : undefined;
   const finish = typeof req.body?.finish === "string" && (FINISHES as readonly string[]).includes(req.body.finish) ? req.body.finish : undefined;
   try {
-    const parts = await setMaterial(obj, partIds, color, finish);
+    const l = req.body?.look;
+    const look = l && typeof l === "object" ? { color: typeof l.color === "string" ? l.color : undefined, material: typeof l.material === "string" ? l.material : undefined } : undefined;
+    const parts = await setMaterial(obj, partIds, color, finish, look);
     res.json({ parts, rev: obj.rev });
   } catch (err) {
     console.error("[material]", err);

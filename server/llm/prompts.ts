@@ -116,7 +116,9 @@ HOW TO BUILD A PART ("make")
 - ball: an ellipsoid filling the drawn shape ("depth" = depth/height ratio). Eyes, knobs, heads, fruit, balls.
 - box: a rounded box filling the drawn rectangle ("depth" in drawing units). Houses, crates, tables, books.
 - custom: a part that was NOT drawn but must exist in 3D (far-side legs, a hidden support). Give "shapes"
-  with explicit coordinates and "strokes":[]. Use rarely.
+  with explicit coordinates and "strokes":[]. Use rarely. An invented part never cuts through a drawn part:
+  the stand, motor or bracket of something that faces you (a fan, a clock, a mirror, a sign) sits BEHIND it
+  (z < 0), touching it.
 
 PART FIELDS (include only what matters)
 {"id":"snake_case","name":"Handle","role":"few words","strokes":["s6"],"make":"tube",

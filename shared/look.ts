@@ -182,3 +182,39 @@ export function objectMotionAt(kind: ObjectMotion, time: number, size: number, s
       return { y: 0, roll: 0, pitch: 0, yaw: 0, squash: 1 };
   }
 }
+
+/** A finish picked in the paint menu, as the closest Real material. */
+export const FINISH_MATERIAL: Record<string, RealMaterial> = {
+  matte: "plastic",
+  satin: "plastic",
+  glossy: "plastic",
+  ceramic: "ceramic",
+  metal: "brushed_metal",
+  chrome: "chrome",
+  glass: "glass",
+  wood: "wood",
+  rubber: "rubber",
+  fabric: "fabric",
+  glow: "emissive",
+};
+
+/**
+ * Painting a part while a look is on: the look's own colour (and, for a picked finish, its
+ * material) for those parts follows the paint, so a repaint is visible in every style.
+ * `material` restores an exact look material (undo).
+ */
+export function repaintLook<L extends ObjectLook | null | undefined>(look: L, partIds: string[], change: { color?: string; finish?: string; material?: string }): L {
+  if (!look) return look;
+  const parts = { ...look.parts };
+  for (const id of partIds) {
+    const p = parts[id];
+    if (!p) continue;
+    const material = change.material && (REAL_MATERIALS as readonly string[]).includes(change.material) ? (change.material as RealMaterial) : change.finish ? FINISH_MATERIAL[change.finish] : undefined;
+    parts[id] = {
+      ...p,
+      ...(change.color && HEX.test(change.color) ? { color: change.color.toLowerCase() } : {}),
+      ...(material ? { material } : {}),
+    };
+  }
+  return { ...look, parts };
+}

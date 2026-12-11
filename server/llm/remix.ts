@@ -20,6 +20,8 @@ import { chat } from "./venice.ts";
 export type RemixEvent =
   | { type: "status"; message: string }
   | { type: "remove"; ids: string[] }
+  /** the instruction corrects what the drawing (or one part) is: read it again as that */
+  | { type: "reinterpret"; what: string; part?: string }
   | { type: "part"; part: PartManifest; params: ObjectManifest["params"]; values: Record<string, number> }
   | { type: "done"; summary: string; manifest: ObjectManifest }
   | { type: "error"; message: string };
@@ -35,6 +37,9 @@ Make the smallest change that fulfils the instruction, keeping the person's draw
 - To RESHAPE a drawn part, return the same id with a changed recipe (it may keep its strokes).
 - To REMOVE a part, list its id in "remove".
 - Give new parts a clear "name", a colour and finish that fit the object, and "labels" for their controls.
+- If the instruction CORRECTS what the drawing is ("it's a fan", "this is a ceiling fan, not a propeller",
+  "I drew a dog"), never just rename parts: reply only {"reinterpret":"a desk fan"} and the drawing is read
+  again as that thing. If it says what one selected part is, reply {"reinterpret":"a spoiler","part":"<id>"}.
 FRAME: X right, Y up, Z toward the viewer; drawing units (longest side of the drawing spans -1..1).
 A part's depth extent is roughly ±(its drawn height × 0.45) around its z unless stated.
 ${CUSTOM_SHAPES}
@@ -85,7 +90,12 @@ export async function remix(obj: StoredObject, instruction: string, partIds: str
     console.warn(`[remix] ${env.modelPlanner} failed (${(err as Error).message}); trying ${env.modelFallback}`);
     res = await call(env.modelFallback);
   }
-  const raw = extractJson(res.choices[0]?.message?.content ?? "") as { summary?: string; parts?: unknown[]; remove?: unknown[] };
+  const raw = extractJson(res.choices[0]?.message?.content ?? "") as { summary?: string; parts?: unknown[]; remove?: unknown[]; reinterpret?: unknown; part?: unknown };
+  if (typeof raw.reinterpret === "string" && raw.reinterpret.trim()) {
+    const part = typeof raw.part === "string" && obj.plan.parts.some((p) => p.id === raw.part) ? raw.part : undefined;
+    emit({ type: "reinterpret", what: raw.reinterpret.trim().slice(0, 60), ...(part ? { part } : {}) });
+    return;
+  }
   emit({ type: "status", message: "Building in Blender" });
 
   // remove

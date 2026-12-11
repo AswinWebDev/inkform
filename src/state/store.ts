@@ -1,7 +1,8 @@
 import { create } from "zustand";
+import { identityOf } from "./identity.ts";
 import type { Ambiguity, Finish, ObjectManifest, PartManifest, Stroke } from "../../shared/plan.ts";
 import { expandLinked, paramLinks } from "../../shared/links.ts";
-import type { MotionChoice, ObjectLook, ObjectMotion, PartMotion, Style } from "../../shared/look.ts";
+import { repaintLook, type MotionChoice, type ObjectLook, type ObjectMotion, type PartMotion, type Style } from "../../shared/look.ts";
 import { api, type GenerateEvent, type ParamInfo } from "../api.ts";
 
 export type Stage = "reading" | "thinking" | "building" | "ready" | "failed";
@@ -74,7 +75,7 @@ export interface Transform3 {
 
 type Command =
   | { t: "params"; key: string; before: Record<string, number>; after: Record<string, number> }
-  | { t: "material"; key: string; partIds: string[]; before: { color: string; finish: Finish }[]; after: { color?: string; finish?: Finish } }
+  | { t: "material"; key: string; partIds: string[]; before: { color: string; finish: Finish; look?: { color: string; material: string } }[]; after: { color?: string; finish?: Finish } }
   | { t: "transform"; key: string; before: Transform3; after: Transform3 }
   | { t: "add"; object: SceneObject; index: number }
   | { t: "remove"; object: SceneObject; index: number }
@@ -498,23 +499,29 @@ export function setMaterial(key: string, partIds: string[], change: { color?: st
   const ids = partIds.length ? partIds : o.parts.map((p) => p.id);
   const before = ids.map((id) => {
     const p = o.parts.find((q) => q.id === id)!;
-    return { color: p.color, finish: p.finish };
+    const l = o.look?.parts[id];
+    return { color: p.color, finish: p.finish, ...(l ? { look: { color: l.color, material: l.material } } : {}) };
   });
   patch(key, (cur) => ({
     parts: cur.parts.map((p) => (ids.includes(p.id) ? { ...p, ...(change.color ? { color: change.color } : {}), ...(change.finish ? { finish: change.finish } : {}) } : p)),
+    // with a look on, the look's colour is what shows: it follows the paint
+    look: repaintLook(cur.look, ids, change),
   }));
   if (recordIt) record({ t: "material", key, partIds: ids, before, after: change });
   api.material(o.id, ids, change.color, change.finish).catch((err) => toast((err as Error).message, "error"));
   persist();
 }
 
-function restoreMaterials(key: string, partIds: string[], before: { color: string; finish: Finish }[]) {
+function restoreMaterials(key: string, partIds: string[], before: { color: string; finish: Finish; look?: { color: string; material: string } }[]) {
   const o = getObject(key);
   if (!o?.id) return;
   partIds.forEach((id, i) => {
     const b = before[i]!;
-    patch(key, (cur) => ({ parts: cur.parts.map((p) => (p.id === id ? { ...p, color: b.color, finish: b.finish } : p)) }));
-    api.material(o.id!, [id], b.color, b.finish).catch(() => {});
+    patch(key, (cur) => ({
+      parts: cur.parts.map((p) => (p.id === id ? { ...p, color: b.color, finish: b.finish } : p)),
+      look: b.look ? repaintLook(cur.look, [id], { color: b.look.color, material: b.look.material }) : cur.look,
+    }));
+    api.material(o.id!, [id], b.color, b.finish, b.look).catch(() => {});
   });
 }
 
@@ -591,7 +598,24 @@ export async function duplicateObject(key: string) {
 export async function remix(key: string, instruction: string, partIds: string[]) {
   const o = getObject(key);
   if (!o?.id || o.remixing) return;
+  // "it's a fan": a correction of what was drawn, not an edit
+  const what = identityOf(instruction);
+  if (what && partIds.length === 1) return makeReal(key, partIds[0]!, what);
+  if (what && !partIds.length) return reinterpret(key, what);
   await runEdit(key, instruction, api.remix(o.id, instruction, partIds));
+}
+
+/** Reads the same drawing again as what the person says it is (undoable, like "Did I read that right?"). */
+export function reinterpret(key: string, what: string) {
+  const o = getObject(key);
+  if (!o) return;
+  const thing = /^(?:a|an|the)\s/i.test(what) ? what : `a ${what}`;
+  const noun = thing.replace(/^(?:a|an|the)\s+/i, "");
+  toast(`Reading your drawing again as ${thing}`, "info");
+  void generate(o.rawStrokes, o.padSize, {
+    replaceKey: key,
+    hint: `It is ${thing}, not what you first read. Build it as ${thing}: name it so, give it the parts, proportions and colours of a real ${noun}, and add the few parts a ${noun} can't be recognised without.`,
+  });
 }
 
 /**
@@ -616,9 +640,14 @@ async function runEdit(key: string, label: string, stream: AsyncGenerator<Genera
   const o = getObject(key);
   if (!o) return;
   patch(key, () => ({ remixing: label }));
+  let reread: { what: string; part?: string } | null = null;
   try {
     for await (const e of stream) {
-      if (e.type === "status") {
+      if (e.type === "reinterpret") {
+        reread = { what: e.what, part: e.part };
+      } else if (reread && e.type === "snap") {
+        // nothing changed: no undo step
+      } else if (e.type === "status") {
         if (e.message) patch(key, () => ({ remixing: `${e.message}…` }));
       } else if (e.type === "remove") {
         patch(key, (cur) => ({ parts: cur.parts.filter((p) => !e.ids.includes(p.id)), structure: cur.structure + 1 }));
@@ -647,6 +676,11 @@ async function runEdit(key: string, label: string, stream: AsyncGenerator<Genera
   } finally {
     patch(key, () => ({ remixing: undefined }));
     persist();
+  }
+  if (reread) {
+    const { what, part } = reread;
+    if (part) void makeReal(key, part, what);
+    else reinterpret(key, what);
   }
 }
 

@@ -2,6 +2,7 @@ import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { partMotionAt, type PartLook, type PartMotion, type Style } from "../../shared/look.ts";
+import type { Rotor, V3 } from "../../shared/rotor.ts";
 import type { PartManifest } from "../../shared/plan.ts";
 import type { PartTransform } from "../../shared/transform.ts";
 import { useLatestGLTF } from "./assets.ts";
@@ -41,6 +42,37 @@ export function animatedMatrix(t: PartTransform, motion: PartMotion, time: numbe
   return out;
 }
 
+/**
+ * A rotor member's node matrix at time t (shared/rotor.ts): the rotor's turn about its hub in
+ * the object's frame, then the part's own placement. `mirror` is the matrix of a mirrored
+ * twin's parent, so the twin turns with the rotor instead of against it.
+ */
+export function rotorMatrix(t: PartTransform, rotor: Rotor, time: number, out: THREE.Matrix4, mirror?: THREE.Matrix4) {
+  applyNodeTransform(tmpObj, t);
+  tmpObj.updateMatrix();
+  const m = partMotionAt(rotor.motion, time, 0);
+  const [cx, cy, cz] = rotor.centre;
+  tmpR.makeRotationFromQuaternion(tmpQ.setFromAxisAngle(AXES[m.axis], m.angle));
+  out.makeTranslation(cx, cy, cz).multiply(tmpR).multiply(tmpM.makeTranslation(-cx, -cy, -cz));
+  if (mirror) out.premultiply(mirror).multiply(mirror);
+  return out.multiply(tmpObj.matrix);
+}
+
+/** A part's node matrix at rest. */
+export function baseMatrix(t: PartTransform, out: THREE.Matrix4) {
+  applyNodeTransform(tmpObj, t);
+  tmpObj.updateMatrix();
+  return out.copy(tmpObj.matrix);
+}
+
+/** The parent matrix of a mirrored twin (it flips the part), else undefined. */
+export function mirrorOf(node: THREE.Object3D): THREE.Matrix4 | undefined {
+  const p = node.parent;
+  if (!p) return undefined;
+  p.updateMatrix();
+  return p.matrix.determinant() < 0 ? p.matrix : undefined;
+}
+
 /** Same phase for a mirrored pair (they flap together), different per part. */
 export function phaseOf(id: string) {
   return ([...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 11) % 628) / 100;
@@ -55,6 +87,8 @@ export function PartNode({
   look,
   motion,
   animate,
+  rotor,
+  onBox,
 }: {
   objKey: string;
   part: PartManifest;
@@ -64,6 +98,10 @@ export function PartNode({
   look?: PartLook;
   motion?: PartMotion;
   animate?: boolean;
+  /** this part turns with others about a hub (shared/rotor.ts) */
+  rotor?: Rotor;
+  /** reports the part's box in the object's frame (to find rotors) */
+  onBox?: (lo: V3, hi: V3) => void;
 }) {
   const { scene, loadedUrl } = useLatestGLTF(part.glb);
   const pop = useRef<THREE.Group>(null);
@@ -112,7 +150,7 @@ export function PartNode({
     });
   }, [scene, material]);
 
-  const moving = !!(animate && motion && motion.kind !== "none");
+  const moving = !!(animate && ((motion && motion.kind !== "none") || rotor));
   useEffect(() => {
     if (!transform) return;
     for (const n of nodes) applyNodeTransform(n, transform);
@@ -130,13 +168,35 @@ export function PartNode({
       });
       break; // the original's geometry is enough (the twin shares it)
     }
-    if (box.isEmpty()) return { centre: new THREE.Vector3(), size: 0.2 };
-    return { centre: box.getCenter(new THREE.Vector3()), size: box.getSize(tmpV).length() / 2 };
+    if (box.isEmpty()) return { centre: new THREE.Vector3(), size: 0.2, box };
+    return { centre: box.getCenter(new THREE.Vector3()), size: box.getSize(tmpV).length() / 2, box };
   }, [nodes]);
+
+  // the part's box in the object's frame, at rest (rotors are found from these)
+  useEffect(() => {
+    if (!transform || !onBox || frame.box.isEmpty()) return;
+    const box = new THREE.Box3();
+    const m = new THREE.Matrix4();
+    for (const n of nodes) {
+      applyNodeTransform(tmpObj, transform);
+      tmpObj.updateMatrix();
+      m.copy(tmpObj.matrix);
+      const mir = mirrorOf(n);
+      if (mir) m.premultiply(mir);
+      box.union(frame.box.clone().applyMatrix4(m));
+    }
+    if (!box.isEmpty()) onBox(box.min.toArray() as V3, box.max.toArray() as V3);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, transform, frame]);
   const phase = phaseOf(part.id);
   const mat = useRef(new THREE.Matrix4());
   useFrame(({ clock }) => {
-    if (!moving || !transform || !motion) return;
+    if (!moving || !transform) return;
+    if (rotor) {
+      for (const n of nodes) rotorMatrix(transform, rotor, clock.elapsedTime, mat.current, mirrorOf(n)).decompose(n.position, n.quaternion, n.scale);
+      return;
+    }
+    if (!motion) return;
     animatedMatrix(transform, motion, clock.elapsedTime, phase, frame.centre, frame.size, mat.current);
     for (const n of nodes) mat.current.decompose(n.position, n.quaternion, n.scale);
   });

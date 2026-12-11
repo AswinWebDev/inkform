@@ -17,6 +17,7 @@ export type GenerateEvent =
   | { type: "manifest"; manifest: ObjectManifest; stats: Record<string, number | string> }
   | { type: "ambiguity"; ambiguity: NonNullable<ObjectManifest["ambiguity"]> }
   | { type: "remove"; ids: string[] }
+  | { type: "reinterpret"; what: string; part?: string }
   | { type: "done"; summary: string; manifest: ObjectManifest }
   | { type: "snap"; from: string; to: string }
   | { type: "error"; message: string };
@@ -85,8 +86,9 @@ export const api = {
     streamEvents("/api/objects", { strokes, hint, ...(photo ? { photo } : {}) }, signal),
   object: (id: string) => getJson<{ status: string; error?: string; manifest: ObjectManifest; structureRev: number }>(`/api/objects/${id}`),
   params: (id: string, values: Record<string, number>, seq: number) => postJson<ParamResponse>(`/api/objects/${id}/params`, { values, seq }),
-  material: (id: string, partIds: string[], color?: string, finish?: string) =>
-    postJson<{ parts: PartManifest[]; rev: number }>(`/api/objects/${id}/material`, { partIds, color, finish }),
+  /** `look`: the exact look colour and material to restore (undo) */
+  material: (id: string, partIds: string[], color?: string, finish?: string, look?: { color: string; material: string }) =>
+    postJson<{ parts: PartManifest[]; rev: number }>(`/api/objects/${id}/material`, { partIds, color, finish, ...(look ? { look } : {}) }),
   panel: (id: string, partIds: string[], signal?: AbortSignal) =>
     streamEvents<{ t: "chunk" | "final" | "error"; text?: string; source?: string; params?: string[]; message?: string }>(
       `/api/objects/${id}/panel`,

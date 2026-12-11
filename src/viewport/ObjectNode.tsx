@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { normalizeStrokes } from "../../shared/geometry.ts";
 import { effectiveObjectMotion, effectivePartMotion, objectMotionAt } from "../../shared/look.ts";
+import { spinRotors, type V3 } from "../../shared/rotor.ts";
 import { computeTransforms } from "../../shared/transform.ts";
 import {
   commitTransform,
@@ -100,6 +101,32 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
   const transforms = useMemo(
     () => computeTransforms(object.parts.map((p) => ({ id: p.id, ...p.xf })), object.values),
     [object.parts, object.values],
+  );
+
+  // parts that spin together (a fan's hub and blades) turn about the hub, not each on its own
+  const boxes = useRef(new Map<string, { lo: V3; hi: V3 }>());
+  const [boxTick, setBoxTick] = useState(0);
+  const reportBox = useCallback((id: string, lo: V3, hi: V3) => {
+    const prev = boxes.current.get(id);
+    if (prev && prev.lo.every((v, k) => Math.abs(v - lo[k]!) < 1e-4) && prev.hi.every((v, k) => Math.abs(v - hi[k]!) < 1e-4)) return;
+    boxes.current.set(id, { lo, hi });
+    setBoxTick((t) => t + 1);
+  }, []);
+  const rotors = useMemo(
+    () =>
+      spinRotors(
+        object.parts
+          .filter((p) => boxes.current.has(p.id) && p.visible !== false)
+          .map((p) => ({
+            id: p.id,
+            on: p.on,
+            ...boxes.current.get(p.id)!,
+            motion: effectivePartMotion(object.look?.parts[p.id], object.motion, p.id),
+            fixedAxis: !!object.motion?.parts?.[p.id]?.axis,
+          })),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [boxTick, object.parts, object.look, object.motion],
   );
 
   // initial placement: the sketch sits on the ground while parts are built
@@ -317,6 +344,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
               look={object.look?.parts[p.id]}
               motion={effectivePartMotion(object.look?.parts[p.id], object.motion, p.id)}
               animate={object.animate}
+              rotor={rotors.get(p.id)}
+              onBox={(lo, hi) => reportBox(p.id, lo, hi)}
               onLoaded={() => {
                 loaded.current.add(p.id);
                 setLoadTick((t) => t + 1);

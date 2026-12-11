@@ -10,7 +10,7 @@ import { expandLinked, paramLinks } from "../shared/links.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { Style } from "../shared/look.ts";
+import { repaintLook, type Style } from "../shared/look.ts";
 import type { ConcretePart, ObjectManifest, Param, PartManifest } from "../shared/plan.ts";
 import { blender } from "./blender/pool.ts";
 import { planSketch, type Usage } from "./llm/planner.ts";
@@ -295,6 +295,8 @@ export async function setMaterial(
   partIds: string[],
   color: string | undefined,
   finish: string | undefined,
+  /** the exact look colour / material to restore (undo); otherwise the look follows the paint */
+  look?: { color?: string; material?: string },
 ): Promise<PartManifest[]> {
   return enqueue(obj.id, async () => {
     const out: PartManifest[] = [];
@@ -303,6 +305,8 @@ export async function setMaterial(
       if (!part) continue;
       if (color && /^#[0-9a-fA-F]{6}$/.test(color)) part.color = color.toLowerCase();
       if (finish) part.finish = finish as typeof part.finish;
+      // with a look on, the look's colour is what shows: it follows the paint
+      obj.look = repaintLook(obj.look, [id], { color: look?.color ?? color, finish, material: look?.material });
       const pm = await buildPart(obj, id);
       if (pm) out.push(pm);
     }
