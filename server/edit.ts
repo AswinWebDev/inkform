@@ -15,7 +15,7 @@ import type { Num, Param, Part, Vec3 } from "../shared/plan.ts";
 import type { Recipe } from "../shared/recipe.ts";
 import { invalidatePanels } from "./llm/panel.ts";
 import { buildPart, enqueue } from "./pipeline.ts";
-import { compileRecipe, newBBoxCache } from "./plan/compile.ts";
+import { compileRecipe, compileRecipes, newBBoxCache } from "./plan/compile.ts";
 import { manifest, objectDir, save, type StoredObject } from "./store.ts";
 
 export const PART_OPS = ["delete", "hide", "show", "duplicate", "mirror", "match", "gizmo"] as const;
@@ -93,7 +93,7 @@ function nextStrokeId(obj: StoredObject) {
 
 /** Compiles a recipe against the object's current parts and puts it in place of `replaceId` (or adds it). */
 function compileInto(obj: StoredObject, recipe: Recipe, replaceId?: string, extra?: (p: Part) => void): string | null {
-  const bboxes = newBBoxCache(obj.plan.view);
+  const bboxes = newBBoxCache(obj.plan.view, obj.plan.clean !== false);
   obj.recipes.forEach((r, i) => r.id !== replaceId && compileRecipe(r, i, obj.strokes, bboxes, () => {}));
   const out = compileRecipe(recipe, obj.recipes.length, obj.strokes, bboxes, () => {});
   if (!out) return null;
@@ -256,4 +256,48 @@ export async function editPart(obj: StoredObject, partId: string, op: PartOp, fr
   });
   const after = snapshot(obj);
   return { manifest: manifest(obj), snap: { from: before, to: after }, select };
+}
+
+/**
+ * Switches an object between "Clean" (built from cleaned-up strokes: straight lines,
+ * exact circles, equal legs on one floor line) and "Hand-drawn" (the exact lines).
+ * Every recipe is compiled again; paint, hidden parts, gizmo moves and control
+ * values carry over. Undoable like any other structural edit.
+ */
+export async function setClean(obj: StoredObject, clean: boolean): Promise<EditResult> {
+  const before = snapshot(obj);
+  await enqueue(obj.id, async () => {
+    const { plan, recipes } = compileRecipes({ ...obj.plan, parts: obj.recipes }, obj.strokes, { clean });
+    if (!plan.parts.length) throw new Error("This object couldn't be rebuilt that way.");
+    const old = new Map(obj.plan.parts.map((p) => [p.id, p]));
+    const gizmo = new Set(obj.plan.params.filter((p) => p.id.endsWith("__ux")).map((p) => p.id.slice(0, -4)));
+    const oldValues = obj.values;
+    obj.plan = { ...plan, ambiguity: obj.plan.ambiguity ?? null };
+    obj.recipes = recipes;
+    obj.values = {};
+    for (const p of plan.params) obj.values[p.id] = p.id in oldValues ? oldValues[p.id]! : p.value;
+    for (const part of obj.plan.parts) {
+      const was = old.get(part.id);
+      if (was) {
+        part.color = was.color;
+        part.finish = was.finish;
+        if (was.visible !== undefined) part.visible = was.visible;
+      }
+      if (gizmo.has(part.id)) {
+        enableGizmo(obj, part);
+        for (const k of GIZMO_KEYS) {
+          const id = `${part.id}__${k}`;
+          if (id in oldValues) obj.values[id] = oldValues[id]!;
+        }
+      }
+    }
+    for (const id of Object.keys(obj.parts)) if (!obj.plan.parts.some((p) => p.id === id)) delete obj.parts[id];
+    obj.structureRev++;
+    invalidatePanels(obj.id);
+    for (const p of obj.plan.parts) await buildPart(obj, p.id);
+    obj.rev++;
+    save(obj);
+  });
+  const after = snapshot(obj);
+  return { manifest: manifest(obj), snap: { from: before, to: after }, select: null };
 }

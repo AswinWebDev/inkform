@@ -203,6 +203,7 @@ export function manifest(obj: StoredObject): ObjectManifest {
     values: obj.values,
     parts: obj.plan.parts.map((p) => partManifest(obj, p.id)).filter((p): p is PartManifest => !!p),
     sketch: { strokes: obj.strokes },
+    clean: obj.plan.clean !== false,
     createdAt: obj.createdAt,
     style: obj.style ?? "sketch",
     look: obj.look ?? null,

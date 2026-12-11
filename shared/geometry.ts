@@ -271,3 +271,12 @@ export function convexHull(points: Pt[]): Pt[] {
   }
   return lower.slice(0, -1).concat(upper.slice(0, -1));
 }
+
+/**
+ * Depth factor of a uniform-width body (a vehicle) at section i of n: full width
+ * in the middle, rounded off over the last 28% toward nose and tail.
+ */
+export function uniformTaper(i: number, n: number): number {
+  const u = n > 1 ? Math.abs((2 * i) / (n - 1) - 1) : 0;
+  return u > 0.72 ? 0.5 + 0.5 * Math.sqrt(Math.max(0, 1 - ((u - 0.72) / 0.28) ** 2)) : 1;
+}

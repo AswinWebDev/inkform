@@ -14,11 +14,18 @@ Built by **Aswin Vinod** for the [Burn The Chat — OpenUI Buildathon](https://w
    is made of and how to build it (`body`, `round`, `flat`, `puff`, `fold`, `tube`, `disc`, `ball`, `box`,
    or `custom` for parts that weren't drawn). It also names the distinctive things you drew
    ("Two tail fins", "Loop handle").
-2. **Build from your lines.** The server turns recipes into exact geometry from the strokes themselves:
-   a fuselage is lofted along the drawn silhouette, a teapot body is the drawn outline revolved, a canopy
-   is the outline *inflated* like a balloon, two parallel lines become one tapered spout, a wing drawn on
-   a side view folds out of the page and is mirrored. Details drawn on a body (windows, eyes, doors) are
-   placed on that body's surface. Headless Blender workers build each part **while the model is still
+2. **Build from your lines, cleaned up.** First the hand wobble goes (`shared/cleanup.ts`): nearly straight
+   strokes become straight (and level when they are within a few degrees), near-closed loops close,
+   near-circles and boxes snap to perfect ones, curves are smoothed and nearly symmetric outlines become
+   symmetric, while deliberate shapes (a raked windscreen, a rounded cushion) stay as drawn. Then the
+   server turns recipes into exact geometry from those strokes: a fuselage is lofted along the drawn
+   silhouette, a teapot body is the drawn outline revolved, a canopy is the outline *inflated* like a
+   balloon, two parallel lines become one tapered spout, a wing drawn on a side view folds out of the page
+   and is mirrored. Details drawn on a body (windows, eyes, doors) are placed on that body's surface.
+   Repeated parts are laid out together (`server/plan/layout.ts`): four legs drawn in a row become four
+   equal, straight legs at the corners of the table top (the outer pair in front, the inner pair behind),
+   two drawn legs or wheels are mirrored to the far side, legs meet the underside of what they hold up,
+   and a car body is as wide as a car. Headless Blender workers build each part **while the model is still
    writing**, so parts pop in one by one, right on top of your floating ink lines.
 3. **Double-check.** A second model (MiniMax M4) reviews the reading in the background. If it disagrees
    ("Is the shape under the body a wing or a pod?") you get a one-tap choice that rebuilds with that reading.
@@ -63,6 +70,14 @@ tails wag, and the whole object can fly, float, swim or hop.
 - **Repeated parts move together.** Four legs drawn separately share their controls, so one leg's length
   slider lengthens every leg (`shared/links.ts`).
 
+## Clean or hand-drawn
+
+Every object remembers whether it is built **Clean** (the default: cleaned-up strokes, equal legs on one
+floor line) or **Hand-drawn** (your exact lines, wobble and all; depth layout still applies). The flag is
+`plan.clean`, exposed as `clean` in the object manifest; `setClean` in `server/edit.ts` recompiles an
+object either way as one undoable step. Your original strokes are always kept, so "Compare with drawing"
+shows exactly what you drew.
+
 ## Part tools and undo
 
 Tap a part and its toolbar acts on that part: hide, duplicate, mirror to the other side, **Match** (copy the
@@ -91,9 +106,9 @@ the screen for screenshots and demos; the object list folds into thumbnails.
 
 | What | Result |
 |---|---|
-| Sketch → ready 3D object (12 varied test drawings) | 12/12 built, median **4.4 s** (3.2–8.6 s) |
+| Sketch → ready 3D object (16 varied test drawings) | 16/16 built, median **3.8 s** (2.6–5.3 s) |
 | First part on screen | ~3.3–3.7 s |
-| Blender part rebuild / full object build + export | 3–11 ms / ~70 ms (after warm-up) |
+| Blender part rebuild / full object build + export | 5–16 ms / ~80 ms (after warm-up) |
 | Parameter edit round trip (local) | ~30 ms |
 | Planner tokens per object | ~2.8k in / ~0.5k out |
 
@@ -135,10 +150,13 @@ npm test                                         # core logic: expressions, comp
 npm run typecheck
 npx tsx scripts/blender-smoke.ts                 # Blender builds two hand-written models and renders previews
 npm run eval -- deepseek-v4-1-flash off          # all fixture sketches → plans → Blender renders → contact sheet
+npx tsx scripts/rebuild-eval.ts deepseek-v4-1-flash-off rebuilt [--hand]   # same readings, current compiler + Blender (no model calls)
 ```
 
 The evaluation writes `data/eval/<model>-<thinking>/index.html`: each fixture sketch beside its front and
-three-quarter Blender renders, with timings and the parts the model chose.
+three-quarter Blender renders, with timings and the parts the model chose. `rebuild-eval.ts` re-renders a
+finished evaluation with the current compiler and Blender build, which makes clean-up and layout changes
+cheap to compare (`--hand` builds the hand-drawn version).
 
 ## Layout
 

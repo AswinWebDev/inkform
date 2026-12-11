@@ -12,6 +12,7 @@ import {
   envelope,
   selfIntersects,
   simplifyTo,
+  uniformTaper,
   type Pt,
 } from "../../shared/geometry.ts";
 
@@ -31,6 +32,7 @@ const STRING_KEYS = new Set([
   "mirror",
   "closed",
   "smooth",
+  "paths",
 ]);
 
 function walkNames(v: unknown, out: Set<string>, key = "") {
@@ -131,8 +133,31 @@ class Evaluator {
   }
 }
 
-function strokePaths(ids: string[] | undefined, strokes: Map<string, Pt[]>): Pt[][] {
+function strokePaths(ids: string[] | undefined, strokes: Map<string, Pt[]>, given?: unknown): Pt[][] {
+  const cleaned = givenPaths(given);
+  if (cleaned) return cleaned;
   return (ids ?? []).map((id) => strokes.get(id)).filter((p): p is Pt[] => !!p && p.length > 0);
+}
+
+/**
+ * Cleaned-up stroke paths the compiler embedded in a shape (straight lines, exact circles,
+ * equalised legs). Bounded like every other number Blender receives.
+ */
+function givenPaths(v: unknown): Pt[][] | null {
+  if (!Array.isArray(v) || v.length === 0) return null;
+  const out: Pt[][] = [];
+  for (const path of v.slice(0, 24)) {
+    if (!Array.isArray(path)) continue;
+    const pts: Pt[] = [];
+    for (const p of path.slice(0, 400)) {
+      if (!Array.isArray(p)) continue;
+      const x = Number(p[0]),
+        y = Number(p[1]);
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push([clamp(x, -COORD, COORD), clamp(y, -COORD, COORD)]);
+    }
+    if (pts.length > 0) out.push(pts);
+  }
+  return out.length ? out : null;
 }
 
 /** Trim the overshoot of a hand-drawn closed loop so it doesn't cross its start. */
@@ -183,8 +208,8 @@ export function despike(poly: Pt[]): Pt[] {
 }
 
 /** A drawn line with no enclosed area becomes a thin rod along the line instead of vanishing. */
-function lineFallback(ids: string[] | undefined, strokes: Map<string, Pt[]>, z: number, radius: number): Record<string, unknown> | null {
-  const paths = strokePaths(ids, strokes);
+function lineFallback(ids: string[] | undefined, strokes: Map<string, Pt[]>, z: number, radius: number, given?: unknown): Record<string, unknown> | null {
+  const paths = strokePaths(ids, strokes, given);
   if (!paths.length) return null;
   const path = simplifyTo(chainStrokes(paths), 40, 0.004);
   if (path.length < 2) return null;
@@ -201,13 +226,15 @@ function polygonArea(pts: Pt[]): number {
   return Math.abs(a) / 2;
 }
 
-function outlineFromStrokes(ids: string[] | undefined, strokes: Map<string, Pt[]>, errors: string[]): Pt[] | null {
-  const paths = strokePaths(ids, strokes);
+function outlineFromStrokes(ids: string[] | undefined, strokes: Map<string, Pt[]>, errors: string[], given?: unknown): Pt[] | null {
+  const cleaned = givenPaths(given);
+  const paths = cleaned ?? strokePaths(ids, strokes);
   if (!paths.length) {
     errors.push(`strokes ${ids?.join(",")} not found`);
     return null;
   }
-  let poly = despike(simplifyTo(closeLoop(chainStrokes(paths)), 120, 0.003));
+  // a cleaned outline is already closed, smooth and spike-free: keep its exact corners and curves
+  let poly = cleaned ? simplifyTo(chainStrokes(paths), 200, 0.0005) : despike(simplifyTo(closeLoop(chainStrokes(paths)), 120, 0.003));
   if (poly.length < 3) return null;
   let minX = Infinity,
     maxX = -Infinity,
@@ -263,8 +290,8 @@ function resolveShape(s: Shape, E: Evaluator, strokes: Map<string, Pt[]>): Recor
     case "extrude": {
       let pts: Pt[] | null = null;
       if (s.points) pts = s.points.map((p) => E.v2(p, [0, 0]));
-      else pts = outlineFromStrokes(s.strokes, strokes, E.errors);
-      if ((!pts || pts.length < 3) && s.strokes) return lineFallback(s.strokes, strokes, E.n(s.offset, 0), Math.max(L(s.depth, 0.1) / 2, 0.012));
+      else pts = outlineFromStrokes(s.strokes, strokes, E.errors, s.paths);
+      if ((!pts || pts.length < 3) && (s.strokes || s.paths)) return lineFallback(s.strokes, strokes, E.n(s.offset, 0), Math.max(L(s.depth, 0.1) / 2, 0.012), s.paths);
       if (!pts || pts.length < 3) return null;
       const depth = L(s.depth, 0.1);
       // a bevel wider than the shape's half-thickness folds the outline into itself
@@ -285,14 +312,14 @@ function resolveShape(s: Shape, E: Evaluator, strokes: Map<string, Pt[]>): Recor
         depth,
         offset: E.n(s.offset, 0),
         round: Math.max(round, 0),
-        smooth: s.smooth ?? Boolean(s.strokes && !s.points),
+        smooth: s.smooth ?? Boolean((s.strokes || s.paths) && !s.points),
       };
     }
     case "inflate": {
       let pts: Pt[] | null = null;
       if (s.points) pts = s.points.map((p) => E.v2(p, [0, 0]));
-      else pts = outlineFromStrokes(s.strokes, strokes, E.errors);
-      if ((!pts || pts.length < 3) && s.strokes) return lineFallback(s.strokes, strokes, E.n(s.offset, 0), Math.min(Math.max(L(s.depth, 0.1) / 4, 0.012), 0.05));
+      else pts = outlineFromStrokes(s.strokes, strokes, E.errors, s.paths);
+      if ((!pts || pts.length < 3) && (s.strokes || s.paths)) return lineFallback(s.strokes, strokes, E.n(s.offset, 0), Math.min(Math.max(L(s.depth, 0.1) / 4, 0.012), 0.05), s.paths);
       if (!pts || pts.length < 3) return null;
       return {
         type: "inflate",
@@ -313,7 +340,7 @@ function resolveShape(s: Shape, E: Evaluator, strokes: Map<string, Pt[]>): Recor
           return [Math.max(r, 0), h] as Pt;
         });
       } else {
-        const paths = strokePaths(s.strokes, strokes);
+        const paths = strokePaths(s.strokes, strokes, s.paths);
         if (!paths.length) return null;
         const along = ax === "x" ? "x" : "y";
         const rows = envelope(paths, along, 32, s.range ? E.v2(s.range, [-COORD, COORD]) : undefined);
@@ -353,15 +380,19 @@ function resolveShape(s: Shape, E: Evaluator, strokes: Map<string, Pt[]>): Recor
           center: E.v2(sec.center, [0, 0]),
         }));
       } else {
-        const paths = strokePaths(s.strokes, strokes);
+        const paths = strokePaths(s.strokes, strokes, s.paths);
         if (!paths.length) return null;
         const ratio = E.n(s.depthRatio, 1, 0.05, 5);
         const along = ax === "y" ? "y" : "x";
         const rows = envelope(paths, along, 24, s.range ? E.v2(s.range, [-COORD, COORD]) : undefined);
-        sections = rows.map(([pos, lo, hi]) => {
+        const widest = Math.max(...rows.map(([, lo, hi]) => hi - lo), 0.005);
+        sections = rows.map(([pos, lo, hi], i) => {
           const ext = Math.max(hi - lo, 0.005);
+          // a vehicle keeps its width along its length, rounded off toward nose and tail
+          let deep = ext * ratio;
+          if (s.uniform) deep = Math.max(widest * ratio * uniformTaper(i, rows.length), ext * 0.6);
           // axis x -> other axes (y, z); axis y -> (x, z)
-          return { at: pos, size: [ext, ext * ratio] as [number, number], center: [(hi + lo) / 2, 0] as [number, number] };
+          return { at: pos, size: [ext, deep] as [number, number], center: [(hi + lo) / 2, 0] as [number, number] };
         });
         // taper the very ends so stroke lofts close softly
         if (sections.length > 3) {
@@ -379,7 +410,7 @@ function resolveShape(s: Shape, E: Evaluator, strokes: Map<string, Pt[]>): Recor
       let pts: [number, number, number][] | null = null;
       if (s.points) pts = s.points.map((p) => E.v3(p, [0, 0, 0]));
       else {
-        const paths = strokePaths(s.strokes, strokes);
+        const paths = strokePaths(s.strokes, strokes, s.paths);
         if (!paths.length) return null;
         const z = E.n(s.z, 0);
         pts = simplifyTo(chainStrokes(paths), 48, 0.004).map(([x, y]) => [x, y, z]);

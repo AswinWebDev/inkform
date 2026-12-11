@@ -204,7 +204,7 @@ def build_box(s):
 
 def build_ellipsoid(s):
     bm = bmesh.new()
-    bmesh.ops.create_uvsphere(bm, u_segments=40, v_segments=20, radius=1.0)
+    bmesh.ops.create_uvsphere(bm, u_segments=48, v_segments=24, radius=1.0)
     rx, ry, rz = s["radii"]
     bmesh.ops.scale(bm, vec=Vector((rx, rz, ry)), verts=bm.verts)
     bmesh.ops.translate(bm, vec=P(s["center"]), verts=bm.verts)
@@ -224,7 +224,7 @@ def build_cylinder(s):
     r2 = s.get("radiusEnd")
     r2 = r1 if r2 is None else max(float(r2), 0.0)
     bm = bmesh.new()
-    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=40, radius1=r1, radius2=r2, depth=length)
+    bmesh.ops.create_cone(bm, cap_ends=True, cap_tris=False, segments=48, radius1=r1, radius2=r2, depth=length)
     # cone is along +Z centered at origin; rotate Z to d and move to midpoint
     rot = Vector((0, 0, 1)).rotation_difference(d.normalized()).to_matrix().to_4x4()
     bmesh.ops.transform(bm, matrix=Matrix.Translation((a + b) / 2) @ rot, verts=bm.verts)
@@ -261,7 +261,7 @@ def build_extrude(s):
     if r > 0:
         cu.bevel_mode = "ROUND"
         cu.bevel_depth = r
-        cu.bevel_resolution = 3
+        cu.bevel_resolution = 4
         cu.offset = -r  # keep the outline where it was drawn
     sp = cu.splines.new("POLY")
     sp.points.add(len(pts) - 1)
@@ -335,7 +335,7 @@ def build_lathe(s):
         raise ValueError("lathe needs at least 2 profile points")
     if s.get("smooth", True) and len(profile) >= 3:
         profile = [(max(r, 0.0), h) for r, h in catmull_rom(profile, closed=False, samples_per_seg=5)]
-    segs = int(s.get("segments", 48))
+    segs = int(s.get("segments", 64))
     ax, u, v = axis_frame(s.get("axis", "y"))
     cx, cy, cz = map(float, s.get("center", (0, 0, 0)))
     rings = []
@@ -446,7 +446,7 @@ def build_tube(s):
     cu.dimensions = "3D"
     cu.bevel_mode = "ROUND"
     cu.bevel_depth = radius
-    cu.bevel_resolution = 4
+    cu.bevel_resolution = 5
     cu.use_fill_caps = True
     cu.twist_mode = "MINIMUM"
     cu.resolution_u = 1
@@ -859,10 +859,10 @@ def box_uv(bm, size):
                 lp[uv].uv = (co.x * k, co.y * k)
 
 
-def add_style_modifiers(ob, surface, size, seed):
+def add_style_modifiers(ob, surface, size, seed, levels=2, bevel_k=0.018):
     if surface == "bevel":
         mod = ob.modifiers.new("bevel", "BEVEL")
-        mod.width = min(max(size * 0.018, 0.002), 0.03)
+        mod.width = min(max(size * bevel_k, 0.002), 0.03)
         mod.segments = 3
         mod.limit_method = "ANGLE"
         mod.angle_limit = math.radians(35)
@@ -890,14 +890,20 @@ def add_style_modifiers(ob, surface, size, seed):
     elif surface == "smooth":
         if not any(m.type == "SUBSURF" for m in ob.modifiers):
             sub = ob.modifiers.new("subsurf", "SUBSURF")
-            sub.levels = 2
-            sub.render_levels = 2
+            sub.levels = levels
+            sub.render_levels = levels
             sub.quality = 2
     elif surface == "facets":
         faces = len(ob.data.polygons)
         dec = ob.modifiers.new("decimate", "DECIMATE")
         dec.decimate_type = "COLLAPSE"
         dec.ratio = min(max(260.0 / max(faces, 1), 0.04), 1.0)
+
+
+# inflated parts at least this big (drawing units) and with fewer faces than this get one
+# subdivision level in the plain build: it rounds their rim; on small ones it only costs bytes
+DEFAULT_SUBDIV_SIZE = 0.8
+DEFAULT_SUBDIV_FACES = 6000
 
 
 def build_part(part, collection_root=None):
@@ -964,8 +970,23 @@ def build_part(part, collection_root=None):
     if surface == "facets":
         smooth_level = 0
     organic = all(sh.get("type") in ("inflate", "ellipsoid", "lathe", "loft", "tube", "torus") for sh in part.get("shapes", []))
+    # the plain build (and "as drawn" in a look) gets a clean finish: hard parts a small bevel
+    # that catches the light on their edges; inflated parts (triangulated) one level of
+    # subdivision so they read smooth instead of faceted. Lathes, lofts, spheres and tubes
+    # are built with enough segments already.
+    finish = None
+    if surface in (None, "as_drawn"):
+        if not organic:
+            finish = "bevel"
+        elif (
+            smooth_level == 0
+            and style_size >= DEFAULT_SUBDIV_SIZE
+            and len(bm.faces) < DEFAULT_SUBDIV_FACES
+            and all(sh.get("type") == "inflate" for sh in part.get("shapes", []))
+        ):
+            finish = "smooth"
     sharp = float(part.get("sharpAngle", 80.0 if organic else 38.0))
-    mark_sharp(bm, 180.0 if smooth_level > 0 else sharp)
+    mark_sharp(bm, 180.0 if smooth_level > 0 or finish == "smooth" else sharp)
     if surface == "facets":
         for f in bm.faces:
             f.smooth = False
@@ -1004,6 +1025,8 @@ def build_part(part, collection_root=None):
         mod.quality = 2
     if surface:
         add_style_modifiers(ob, surface, style_size, seed)
+    if finish:
+        add_style_modifiers(ob, finish, style_size, seed, levels=1, bevel_k=0.012)
     rot = plan_rotation_matrix(part.get("rotate"))
     sx, sy, sz = (float(a) for a in (part.get("scale") or (1, 1, 1)))
     scale_b = Matrix.Diagonal(Vector((sx, sz, sy, 1.0)))
@@ -1030,6 +1053,8 @@ def build_part(part, collection_root=None):
             mod2.quality = 2
         if surface:
             add_style_modifiers(twin, surface, style_size, seed)
+        if finish:
+            add_style_modifiers(twin, finish, style_size, seed, levels=1, bevel_k=0.012)
 
     stats["verts"] = len(me.vertices)
     stats["faces"] = len(me.polygons)

@@ -72,15 +72,18 @@ Shapes for "custom" parts (coordinates in drawing units; X right, Y up, Z toward
 
 export const PLANNER_SYSTEM = `You are the modeling engine of a 3D sketchbook. A person drew something by hand.
 You decide what each stroke is and how Blender should build it. Blender builds every part from the
-person's own strokes, so their silhouettes, counts and proportions survive exactly. You only write
-coordinates for parts that were not drawn.
+person's own strokes, cleaned of hand wobble (nearly straight lines become straight, near-circles become
+circles), so their silhouettes, counts and proportions survive. You only write coordinates for parts
+that were not drawn. The result must look like a real, solid 3D object, not a flat cut-out.
 
 FRAME: X right, Y up, Z toward the viewer. Drawing units: the drawing is scaled so its longest side spans -1..1.
 
 HOW TO BUILD A PART ("make")
 - body: long rounded body following the drawn silhouette along "axis" ("x" horizontal, "y" vertical).
   Cross-section depth = drawn height × "depth" (0.4..1.6, typically 0.85). Fuselages, fish, cars, boats,
-  rockets, bananas, animal bodies, pens, submarines.
+  rockets, bananas, animal bodies, pens, submarines. "section":"round" gives a rounded-box cross-section
+  that keeps its full width from nose to tail: only for vehicles (cars, buses, trucks, vans, trains) and
+  boxy things (buildings, appliances, robots); never for animals, fish, planes or rockets.
 - round: revolves the drawn silhouette around a vertical axis ("axis":"y"); "axis":"x" for round things lying
   down. Vases, pots, teapot bodies, bottles, cups ("hollow":true), lampshades, bells, domes, tree crowns,
   hats, buckets, jars, cakes, mushrooms caps.
@@ -109,6 +112,7 @@ PART FIELDS (include only what matters)
  "mirror":"z|x","on":"parent_id","anchor":"bottom|top|left|right|center","hollow":false,
  "color":"#rrggbb","finish":"matte|satin|glossy|ceramic|metal|chrome|glass|wood|rubber|fabric|glow",
  "labels":{"thickness":"Handle thickness","length":"Handle length","size":"Handle size"},
+ "section":"round",
  "array":{"mode":"radial","count":4,"axis":"y","center":[x,y,z]} | {"mode":"linear","count":3,"step":[dx,dy,dz]}}
 - "z": depth of the part's centre. Something drawn on the near side of a body sits at about half the body's
   depth (z > 0); "mirror":"z" adds the far-side copy. Front views use "mirror":"x" for left/right pairs.
@@ -127,9 +131,31 @@ RULES
 - Details drawn ON a body (windows, doors, eyes, portholes, buttons, stripes) are their own small parts;
   leave out "z" and they are placed on the body's surface automatically.
 - Every stroke that belongs to the object goes into exactly one part. Do not drop strokes; small marks
-  become small parts. Strokes forming one outline go in the same part.
-- Fidelity over typicality: keep the person's counts, proportions and odd choices. Do not add generic
-  parts they did not draw unless the object cannot stand or make sense without them.
+  become small parts. Strokes forming one outline go in the same part. Each leg, wheel or arm is its own
+  part (never one part for four legs).
+- Keep the person's intent: their counts, proportions and deliberate features (an extra-long nose, three
+  wheels, a crooked chimney drawn on purpose). Ignore hand wobble: a line drawn a bit crooked is straight,
+  legs or wheels drawn slightly different are the same size and stand on the same ground. Do not add
+  generic parts they did not draw unless the object cannot stand or make sense without them.
+- DEPTH: one drawing is one view, so decide how deep everything is and where it sits in z.
+  - Legs and wheels: a side or front view shows only the near ones. Give the drawn ones "z" on the near
+    side of their parent and "mirror":"z" so the far ones exist too (rather than inventing custom far legs).
+    Four legs drawn in a row under a top are its four corners: the two outer legs are the front pair
+    (z > 0), the two inner ones the back pair (z < 0, same size). Never leave legs or wheels in one plane.
+    Name them so they read as one set ("Front left leg", "Back right leg"; "Front wheel", "Rear wheel").
+  - Furniture: a table top or seat seen edge-on is a "box" as deep as the furniture ("depth" in drawing
+    units: tables about 0.55 x their width, chairs and stools about 0.9 x the seat width, benches 0.3,
+    shelves 0.4); legs are "tube"s with "on" the top and "anchor":"top". A chair back stands at the back
+    edge of the seat.
+  - Vehicles (cars, buses, trucks, vans, trains): "body" with "section":"round"; "depth" 1.2-1.4 for cars
+    (a car is wider than it is tall), about 1 for buses, trucks and vans. Wheels are "disc"s at the body's
+    side ("z" = half the body's width) with "mirror":"z"; windows, doors and lights are details on the body.
+  - Animals: the body is a "body"; legs drawn in a side view are the near ones, mirrored ("mirror":"z")
+    and tucked under the body; an eye or ear drawn on the near side of a side view gets "mirror":"z" too.
+  - Parts drawn on both sides of a front view (a rocket's two fins, a face's two eyes) are already both
+    there: build them where they were drawn, flat in the drawing plane unless they clearly point at you.
+  - Trees and bushes: the crown is a "puff" about as deep as it is wide ("depth" close to its width) or a
+    "round"; the trunk is a "tube" (two parallel lines = one trunk) that reaches into the crown.
 - Choose pleasing stylised colours that suit the object (the drawing is plain ink).
 - "features": 2 to 5 distinctive things this person deliberately drew, each linked to its part ids.
   Short phrases about the object (never about strokes or lines), like "Extra-long nose", "Two tail fins",

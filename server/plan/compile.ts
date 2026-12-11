@@ -3,13 +3,19 @@
  * pivots and parameters wired into transforms or geometry).
  *
  * Geometry comes from the person's own strokes, so silhouettes, counts and
- * proportions survive by construction. Every recipe gets controls that are
- * guaranteed to work, because they are wired here rather than by the model.
+ * proportions survive by construction. Before anything is built the strokes are
+ * cleaned up (shared/cleanup.ts: straight lines, exact circles and boxes, smooth
+ * curves) unless the object is set to "Hand-drawn"; repeated parts are then laid
+ * out together (server/plan/layout.ts: equal legs on one floor line, legs at the
+ * corners in depth). Every recipe gets controls that are guaranteed to work,
+ * because they are wired here rather than by the model.
  */
-import { CONTROL_DEFAULT_LABELS, MAKES, RECIPE_CONTROLS, type Make, type Recipe } from "../../shared/recipe.ts";
+import { CONTROL_DEFAULT_LABELS, MAKES, RECIPE_CONTROLS, type Make, type Recipe, type RecipeFit } from "../../shared/recipe.ts";
 import type { Ambiguity, Feature, Num, Param, Part, Plan, Shape, Stroke, Vec3 } from "../../shared/plan.ts";
-import { chainStrokes, envelope, strokeLength, type Pt } from "../../shared/geometry.ts";
+import { chainStrokes, envelope, strokeLength, uniformTaper, type Pt } from "../../shared/geometry.ts";
+import { cleanOutline, cleanStroke, closeNearLoop } from "../../shared/cleanup.ts";
 import { normalizePart, normalizePlan, slug } from "./normalize.ts";
+import { layoutRecipes, splitBundles } from "./layout.ts";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -19,7 +25,7 @@ const fin = (v: unknown, f: number, lo = -1e9, hi = 1e9) => {
 };
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
-interface BBox {
+export interface BBox {
   x0: number;
   x1: number;
   y0: number;
@@ -30,7 +36,7 @@ interface BBox {
   h: number;
 }
 
-function bboxOf(points: Pt[]): BBox {
+export function bboxOf(points: Pt[]): BBox {
   let x0 = Infinity,
     x1 = -Infinity,
     y0 = Infinity,
@@ -51,7 +57,84 @@ type SurfaceFn = (x: number, y: number) => number | null;
 export interface CompileContext extends Map<string, BBox> {
   surfaces?: Map<string, SurfaceFn>;
   view?: string;
+  /** build from cleaned-up strokes (default) or the exact hand-drawn ones */
+  clean?: boolean;
 }
+
+// ------------------------------------------------------------------ part geometry
+
+/** Makes whose strokes form closed outlines (several touching strokes make one outline). */
+const OUTLINE_MAKES = new Set<Make>(["flat", "fold", "puff"]);
+
+export interface PartGeometry {
+  /** the part's strokes grouped into outlines (flat / fold / puff) or one group per stroke */
+  groups: { strokes: string[]; paths: Pt[][] }[];
+  /** the paths differ from the drawn strokes (cleaned or fitted), so shapes must carry them */
+  derived: boolean;
+  /** the paths were cleaned up (curves are already smooth, corners already exact) */
+  cleaned: boolean;
+}
+
+const r4 = (v: number) => Math.round(v * 10000) / 10000;
+
+/** Applies a layout fit: scale about the centre of the geometry's bounding box, then move. */
+export function applyFit(paths: Pt[][], fit: RecipeFit | undefined): Pt[][] {
+  if (!fit) return paths;
+  const sx = fit.sx ?? 1,
+    sy = fit.sy ?? 1,
+    dx = fit.dx ?? 0,
+    dy = fit.dy ?? 0;
+  if (sx === 1 && sy === 1 && dx === 0 && dy === 0) return paths;
+  const bb = bboxOf(paths.flat());
+  return paths.map((p) => p.map(([x, y]) => [bb.cx + (x - bb.cx) * sx + dx, bb.cy + (y - bb.cy) * sy + dy] as Pt));
+}
+
+/**
+ * The 2D geometry a part is built from: its strokes, cleaned up when `clean`
+ * (the person's originals are never modified), then moved / stretched by the
+ * part's layout fit.
+ */
+export function partGeometry(rc: Recipe, strokes: Map<string, Pt[]>, clean: boolean, withFit = true): PartGeometry {
+  const ids = rc.strokes.filter((id) => (strokes.get(id)?.length ?? 0) > 0);
+  const outline = OUTLINE_MAKES.has(rc.make);
+  let groups: PartGeometry["groups"] = outline
+    ? outlineGroups(ids, strokes).map((g) => ({ strokes: g, paths: g.map((id) => strokes.get(id)!) }))
+    : ids.map((id) => ({ strokes: [id], paths: [strokes.get(id)!] }));
+  if (clean) {
+    groups = groups.map((g) => {
+      if (outline) {
+        const r = cleanOutline(g.paths, { symmetry: true });
+        // a degenerate outline (a line, a dot) is still closed and trimmed for the resolver
+        return { strokes: g.strokes, paths: [r.points.length >= 3 ? r.points : closeNearLoop(chainStrokes(g.paths), true).points] };
+      }
+      return {
+        strokes: g.strokes,
+        paths: g.paths.map((p) => {
+          const r = cleanStroke(p, { symmetry: false });
+          if (r.points.length < 2) return p;
+          // close loops explicitly so silhouettes and tubes include the closing side
+          return r.closed ? [...r.points, r.points[0]!] : r.points;
+        }),
+      };
+    });
+  }
+  const fitted = withFit && rc.fit && !isIdentityFit(rc.fit);
+  if (fitted) {
+    const moved = applyFit(
+      groups.flatMap((g) => g.paths),
+      rc.fit,
+    );
+    let k = 0;
+    groups = groups.map((g) => ({ strokes: g.strokes, paths: g.paths.map(() => moved[k++]!) }));
+  }
+  return { groups, derived: clean || !!fitted, cleaned: clean };
+}
+
+function isIdentityFit(f: RecipeFit): boolean {
+  return (f.sx ?? 1) === 1 && (f.sy ?? 1) === 1 && (f.dx ?? 0) === 0 && (f.dy ?? 0) === 0;
+}
+
+const roundPaths = (paths: Pt[][]): [number, number][][] => paths.map((p) => p.map(([x, y]) => [r4(x), r4(y)] as [number, number]));
 
 function interpRow(rows: [number, number, number][], pos: number): [number, number] | null {
   if (!rows.length) return null;
@@ -62,8 +145,7 @@ function interpRow(rows: [number, number, number][], pos: number): [number, numb
 }
 
 /** Builds the front-surface function for parts that other details can sit on. */
-function surfaceFor(rc: Recipe, strokes: Map<string, Pt[]>, bb: BBox): SurfaceFn | null {
-  const paths = rc.strokes.map((s) => strokes.get(s)).filter((p): p is Pt[] => !!p);
+function surfaceFor(rc: Recipe, paths: Pt[][], bb: BBox): SurfaceFn | null {
   const z0 = rc.z ?? 0;
   const inBox = (x: number, y: number) => x >= bb.x0 - 0.01 && x <= bb.x1 + 0.01 && y >= bb.y0 - 0.01 && y <= bb.y1 + 0.01;
   switch (rc.make) {
@@ -71,6 +153,24 @@ function surfaceFor(rc: Recipe, strokes: Map<string, Pt[]>, bb: BBox): SurfaceFn
       const axis = rc.axis ?? (bb.w >= bb.h ? "x" : "y");
       const rows = envelope(paths, axis, 24);
       const k = rc.depth ?? 0.85;
+      if (rc.section === "round" && rows.length) {
+        // a uniform-width rounded box (the loft's superellipse section, exponent 2 / 0.45)
+        const widest = Math.max(...rows.map(([, lo, hi]) => hi - lo), 0.005);
+        const n = 2 / 0.45;
+        return (x, y) => {
+          const along = axis === "x" ? x : y;
+          const across = axis === "x" ? y : x;
+          if (along < rows[0]![0] - 0.02 || along > rows[rows.length - 1]![0] + 0.02) return null;
+          let i = 0;
+          rows.forEach((r, j) => Math.abs(r[0] - along) < Math.abs(rows[i]![0] - along) && (i = j));
+          const [, lo, hi] = rows[i]!;
+          const c = (lo + hi) / 2,
+            hh = (hi - lo) / 2;
+          if (hh <= 0 || Math.abs(across - c) > hh) return null;
+          const half = Math.max(widest * k * uniformTaper(i, rows.length), (hi - lo) * 0.6) / 2;
+          return z0 + half * Math.pow(Math.max(0, 1 - Math.abs((across - c) / hh) ** n), 1 / n);
+        };
+      }
       return (x, y) => {
         const along = axis === "x" ? x : y;
         const across = axis === "x" ? y : x;
@@ -137,16 +237,23 @@ function surfaceFor(rc: Recipe, strokes: Map<string, Pt[]>, bb: BBox): SurfaceFn
  * the far side in side views.
  */
 function placeOnSurface(rc: Recipe, bb: BBox, ctx: CompileContext) {
-  if (rc.z !== undefined || !["flat", "disc", "ball", "puff"].includes(rc.make)) return;
+  if (!["flat", "disc", "ball", "puff"].includes(rc.make)) return;
+  // A small, thin detail the model placed on the front of its host itself (a door at z 0.4)
+  // still has to sit on the host's real surface: the host is often deeper or shallower than
+  // the model guessed, and the detail would be buried or float. z = 0 (in the middle plane,
+  // like a fin or a wing) and back-side details are left alone.
+  const given = rc.z !== undefined;
+  const thin = rc.make === "ball" || (rc.thickness ?? 0.02) <= 0.1;
+  if (given && !(rc.z! >= 0.02 && rc.make !== "puff" && thin)) return;
   const surfaces = ctx.surfaces;
   if (!surfaces?.size) return;
   const candidates: { id: string; z: number; area: number }[] = [];
   for (const [id, fn] of surfaces) {
-    if (id === rc.id) continue;
+    if (id === rc.id || (given && rc.on && id !== rc.on)) continue;
     const host = ctx.get(id);
     if (!host) continue;
     // the detail must lie mostly inside the host's drawn outline
-    if (bb.w * bb.h > host.w * host.h * 0.6) continue;
+    if (bb.w * bb.h > host.w * host.h * (given ? (rc.make === "ball" ? 0.08 : 0.35) : 0.6)) continue;
     const z = fn(bb.cx, bb.cy);
     if (z === null || z < 0.015) continue;
     candidates.push({ id, z, area: host.w * host.h });
@@ -157,14 +264,16 @@ function placeOnSurface(rc: Recipe, bb: BBox, ctx: CompileContext) {
     rc.make === "flat"
       ? (rc.thickness ?? 0.02) / 2
       : rc.make === "disc"
-        ? Math.max((bb.w + bb.h) / 4 * 0.35, 0.02) / 2
+        ? (rc.thickness ?? Math.max(((bb.w + bb.h) / 4) * 0.35, 0.02)) / 2
         : rc.make === "ball"
           ? -Math.min(bb.w, bb.h) * 0.15
           : 0;
-  rc.z = Math.round((preferred.z + lift) * 1000) / 1000;
+  const z = Math.round((preferred.z + lift) * 1000) / 1000;
+  if (given && Math.abs(z - rc.z!) < 0.02) return;
+  rc.z = z;
   if (rc.make === "flat" && rc.thickness === undefined) rc.thickness = 0.02;
   if (!rc.on) rc.on = preferred.id;
-  if (rc.mirror === null && (ctx.view === "side" || ctx.view === "three_quarter")) rc.mirror = "z";
+  if (!given && rc.mirror === null && (ctx.view === "side" || ctx.view === "three_quarter")) rc.mirror = "z";
 }
 
 /** Groups strokes whose endpoints touch, so each group forms one outline. */
@@ -289,7 +398,21 @@ function normalizeRecipe(raw: unknown, i: number, strokeIds: Set<string>, warn: 
     labels,
     shapes: make === "custom" ? (part?.shapes ?? []) : undefined,
     array,
+    section: raw.section === "round" ? "round" : raw.section === "ellipse" ? "ellipse" : undefined,
+    fit: normalizeFit(raw.fit),
   };
+}
+
+/** A layout fit carried in a stored recipe (or echoed back by a model): bounded numbers only. */
+function normalizeFit(v: unknown): RecipeFit | undefined {
+  if (!isObj(v)) return undefined;
+  const f: RecipeFit = {
+    sx: r4(fin(v.sx, 1, 0.2, 5)),
+    sy: r4(fin(v.sy, 1, 0.2, 5)),
+    dx: r4(fin(v.dx, 0, -3, 3)),
+    dy: r4(fin(v.dy, 0, -3, 3)),
+  };
+  return isIdentityFit(f) ? undefined : f;
 }
 
 /** The model's name for a control: by key, else by position (models often reuse example keys). */
@@ -343,11 +466,15 @@ function compileOne(
   warn: (m: string) => void,
 ): { part: Part; params: Param[] } | null {
   const pid = rc.id;
-  const pts = rc.strokes.flatMap((s) => strokes.get(s) ?? []);
+  const geo = rc.make === "custom" ? null : partGeometry(rc, strokes, bboxes.clean !== false);
+  const allPaths = geo ? geo.groups.flatMap((g) => g.paths) : [];
+  const pts = allPaths.flat();
   const bb = bboxOf(pts);
+  // cleaned / fitted geometry travels inside the shapes; untouched strokes are looked up by id
+  const embed = (paths: Pt[][]) => (geo?.derived ? { paths: roundPaths(paths) } : {});
   if (rc.make !== "custom") placeOnSurface(rc, bb, bboxes);
   bboxes.set(pid, bb);
-  const surf = rc.make === "custom" ? null : surfaceFor(rc, strokes, bb);
+  const surf = rc.make === "custom" ? null : surfaceFor(rc, allPaths, bb);
   if (surf) {
     if (!bboxes.surfaces) bboxes.surfaces = new Map();
     bboxes.surfaces.set(pid, surf);
@@ -375,12 +502,13 @@ function compileOne(
         return [r3(bb.cx), r3(bb.cy), r3(z)];
     }
   };
-  const outlines = () => outlineGroups(rc.strokes, strokes);
+  const outlines = () => geo?.groups ?? [];
 
   switch (rc.make) {
     case "body": {
       const axis = rc.axis ?? (bb.w >= bb.h ? "x" : "y");
-      shapes.push({ type: "loft", axis, strokes: rc.strokes, depthRatio: rc.depth ?? 0.85, shape: "ellipse" });
+      const boxy = rc.section === "round";
+      shapes.push({ type: "loft", axis, strokes: rc.strokes, ...embed(allPaths), depthRatio: rc.depth ?? 0.85, shape: boxy ? "round" : "ellipse", ...(boxy ? { uniform: true } : {}) });
       // a lofted body is centred on z = 0; honour an explicit depth offset
       if (z) move = [0, 0, z];
       pivot = anchorPivot(rc.anchor, "center");
@@ -392,8 +520,8 @@ function compileOne(
     }
     case "round": {
       const axis = rc.axis ?? "y";
-      shapes.push({ type: "lathe", axis, strokes: rc.strokes, wall: rc.hollow ? 0.025 : undefined, center: [r3(bb.cx), 0, r3(z)] });
-      if (axis === "x") shapes[0] = { type: "lathe", axis, strokes: rc.strokes, wall: rc.hollow ? 0.025 : undefined, center: [0, r3(bb.cy), r3(z)] };
+      shapes.push({ type: "lathe", axis, strokes: rc.strokes, ...embed(allPaths), wall: rc.hollow ? 0.025 : undefined, center: [r3(bb.cx), 0, r3(z)] });
+      if (axis === "x") shapes[0] = { type: "lathe", axis, strokes: rc.strokes, ...embed(allPaths), wall: rc.hollow ? 0.025 : undefined, center: [0, r3(bb.cy), r3(z)] };
       pivot = anchorPivot(rc.anchor, axis === "y" ? "bottom" : "left");
       params.push(control(pid, "width", rc, "factor", 1, 0.4, 2.2), control(pid, "height", rc, "factor", 1, 0.4, 2.2));
       scale = axis === "y" ? [P("width"), P("height"), P("width")] : [P("height"), P("width"), P("width")];
@@ -403,7 +531,8 @@ function compileOne(
       const base = rc.thickness ?? 0.04;
       const depth = `${r3(base)} * ${P("thickness")}`;
       for (const group of outlines()) {
-        shapes.push({ type: "extrude", plane: "XY", strokes: group, depth, offset: r3(z), round: r3(Math.min(base * 0.3, 0.018)), smooth: true });
+        // a cleaned outline already has exact corners and smooth curves: don't spline it again
+        shapes.push({ type: "extrude", plane: "XY", strokes: group.strokes, ...embed(group.paths), depth, offset: r3(z), round: r3(Math.min(base * 0.3, 0.018)), smooth: !geo?.cleaned });
       }
       pivot = anchorPivot(rc.anchor, "bottom");
       params.push(control(pid, "size", rc, "factor", 1, 0.4, 2.2), control(pid, "thickness", rc, "factor", 1, 0.3, 3));
@@ -416,7 +545,7 @@ function compileOne(
       const g = Math.max(Math.sqrt(bb.w * bb.h), 0.04);
       const base = Math.min(Math.max(rc.depth ?? g * 0.62, g * 0.35), g * 1.25);
       for (const group of outlines()) {
-        shapes.push({ type: "inflate", plane: "XY", strokes: group, depth: `${r3(base)} * ${P("puffiness")}`, offset: r3(z) });
+        shapes.push({ type: "inflate", plane: "XY", strokes: group.strokes, ...embed(group.paths), depth: `${r3(base)} * ${P("puffiness")}`, offset: r3(z) });
       }
       pivot = anchorPivot(rc.anchor, "center");
       params.push(control(pid, "size", rc, "factor", 1, 0.4, 2.2), control(pid, "puffiness", rc, "factor", 1, 0.3, 3));
@@ -427,7 +556,7 @@ function compileOne(
       const hinge = rc.hinge ?? "top";
       const t = rc.thickness ?? 0.035;
       for (const group of outlines()) {
-        shapes.push({ type: "extrude", plane: "XY", strokes: group, depth: r3(t), offset: 0, round: r3(Math.min(t * 0.35, 0.014)), smooth: true });
+        shapes.push({ type: "extrude", plane: "XY", strokes: group.strokes, ...embed(group.paths), depth: r3(t), offset: 0, round: r3(Math.min(t * 0.35, 0.014)), smooth: !geo?.cleaned });
       }
       params.push(
         control(pid, "span", rc, "factor", 1, 0.3, 2.5),
@@ -447,17 +576,27 @@ function compileOne(
       break;
     }
     case "tube": {
-      const paths = rc.strokes.map((s) => strokes.get(s)!).filter(Boolean);
+      const paths = allPaths;
       const twin = paths.length === 2 ? twinLineTube(paths[0]!, paths[1]!) : null;
       let points: Vec3[];
       let r0: number, r1: number;
       if (twin) {
         points = twin.center.map(([x, y]) => [r3(x), r3(y), r3(z)] as Vec3);
-        r0 = rc.thickness ?? twin.r0;
-        r1 = rc.thickness ? rc.thickness : twin.r1;
+        // two drawn lines show how thick the person meant it: a model's guess far from that
+        // (a trunk drawn wide, built as a twig) gives way to the drawing
+        const drawn = (twin.r0 + twin.r1) / 2;
+        const t = rc.thickness && rc.thickness >= drawn * 0.7 && rc.thickness <= drawn * 1.4 ? rc.thickness : undefined;
+        r0 = t ?? twin.r0;
+        r1 = t ?? twin.r1;
       } else {
         const path = chainStrokes(paths);
-        points = resample(path, Math.min(Math.max(Math.round(strokeLength(path) / 0.03), 8), 40)).map(([x, y]) => [r3(x), r3(y), r3(z)] as Vec3);
+        // a cleaned straight line needs only its two ends; cleaned curves are already smooth
+        const count = geo?.cleaned
+          ? path.length === 2
+            ? 2
+            : Math.min(Math.max(Math.round(strokeLength(path) / 0.06), 6), 24)
+          : Math.min(Math.max(Math.round(strokeLength(path) / 0.03), 8), 40);
+        points = resample(path, count).map(([x, y]) => [r3(x), r3(y), r3(z)] as Vec3);
         r0 = r1 = rc.thickness ?? Math.max(Math.min(bb.w, bb.h) * 0.09, 0.02);
       }
       shapes.push({
@@ -591,54 +730,81 @@ export function compileRecipe(
   return out ? { ...out, recipe: rc } : null;
 }
 
-export function newBBoxCache(view?: string): CompileContext {
+export function newBBoxCache(view?: string, clean = true): CompileContext {
   const ctx = new Map() as CompileContext;
   ctx.view = view;
+  ctx.clean = clean;
   ctx.surfaces = new Map();
   return ctx;
 }
 
-/** Compiles the model's full reply into a Plan. */
-export function compileRecipes(raw: unknown, strokes: Stroke[]): CompileResult {
+export interface CompileOptions {
+  /** build from cleaned-up strokes (default true); false keeps the exact hand-drawn lines */
+  clean?: boolean;
+}
+
+/**
+ * Compiles the model's full reply (or an object's stored recipes) into a Plan.
+ * Unlike the streamed per-part compile, this sees every part at once, so
+ * repeated parts are laid out together first (server/plan/layout.ts).
+ */
+export function compileRecipes(raw: unknown, strokes: Stroke[], opts: CompileOptions = {}): CompileResult {
   const warnings: string[] = [];
   const warn = (m: string) => warnings.length < 60 && warnings.push(m);
   const r = isObj(raw) ? raw : {};
-  const bboxes = newBBoxCache(typeof r.view === "string" ? r.view : undefined);
-  const parts: Part[] = [];
-  const params: Param[] = [];
+  const clean = opts.clean !== false;
+  const header = normalizePlan({ ...r, params: [], parts: [] }).plan;
+  const sm = new Map(strokes.map((s) => [s.id, s.points as Pt[]]));
+  const strokeIds = new Set(sm.keys());
   const recipes: Recipe[] = [];
   const seen = new Set<string>();
   const list = Array.isArray(r.parts) ? r.parts : [];
   list.forEach((p, i) => {
-    const out = compileRecipe(p, i, strokes, bboxes, warn);
-    if (!out) return;
-    let id = out.part.id;
+    const rc = normalizeRecipe(p, i, strokeIds, warn);
+    if (!rc) return;
+    let id = rc.id;
     let k = 2;
-    while (seen.has(id)) id = `${out.part.id}_${k++}`;
-    if (id !== out.part.id) {
-      // re-key the part's parameters
-      const old = out.part.id;
-      const json = JSON.stringify(out).replaceAll(`"${old}__`, `"${id}__`).replaceAll(` ${old}__`, ` ${id}__`);
-      const fixed = JSON.parse(json) as typeof out;
-      fixed.part.id = id;
-      fixed.recipe.id = id;
-      Object.assign(out, fixed);
-    }
+    while (seen.has(id)) id = `${rc.id}_${k++}`;
+    rc.id = id;
     seen.add(id);
+    recipes.push(rc);
+  });
+  for (const rc of recipes) if (rc.on && (!seen.has(rc.on) || rc.on === rc.id)) rc.on = undefined;
+  // "Legs" drawn with four separate strokes become four legs
+  const split = splitBundles(recipes, sm, (a, b) => !!twinLineTube(a, b), (ids) => outlineGroups(ids, sm));
+  recipes.splice(0, recipes.length, ...split.recipes);
+  // repeated parts together: equal legs on one floor line, legs at the corners in depth, ...
+  const geometry = (rc: Recipe) => {
+    const g = partGeometry(rc, sm, clean, false);
+    return g.groups.flatMap((x) => x.paths);
+  };
+  const dropped = layoutRecipes(recipes, geometry, { view: header.view, subject: `${header.subject} ${header.title}`, clean, warn });
+  const ctx = newBBoxCache(header.view, clean);
+  const parts: Part[] = [];
+  const params: Param[] = [];
+  const kept: Recipe[] = [];
+  for (const rc of recipes) {
+    if (dropped.has(rc.id)) continue;
+    const out = compileOne(rc, sm, ctx, warn);
+    if (!out) continue;
     parts.push(out.part);
     params.push(...out.params);
-    recipes.push(out.recipe);
-  });
+    kept.push(rc);
+  }
   // drop attachments to unknown parts or to themselves
-  for (const p of parts) if (p.on && (!seen.has(p.on) || p.on === p.id)) p.on = undefined;
-  const header = normalizePlan({ ...r, params: [], parts: [] }).plan;
-  const features: Feature[] = header.features.map((f) => ({ ...f, parts: f.parts.filter((id) => seen.has(id)) }));
+  const ids = new Set(parts.map((p) => p.id));
+  for (const p of parts) if (p.on && (!ids.has(p.on) || p.on === p.id)) p.on = undefined;
+  for (const rc of kept) if (rc.on && (!ids.has(rc.on) || rc.on === rc.id)) rc.on = undefined;
+  const features: Feature[] = header.features.map((f) => ({
+    ...f,
+    parts: f.parts.flatMap((id) => split.renamed.get(id) ?? [id]).filter((id) => ids.has(id)),
+  }));
   let ambiguity: Ambiguity | null = header.ambiguity ?? null;
   if (ambiguity && ambiguity.options.length < 2) ambiguity = null;
   if (!parts.length) warn("no usable parts");
   return {
-    plan: { ...header, features, ambiguity, params, parts },
-    recipes,
+    plan: { ...header, clean, features, ambiguity, params, parts },
+    recipes: kept,
     warnings,
   };
 }

@@ -56,6 +56,15 @@ function stroke(ctrl: P[], closed = false, wobble = 2.2, samples = 10): P[] {
 const circle = (cx: number, cy: number, rx: number, ry = rx, n = 10): P[] =>
   Array.from({ length: n }, (_, i) => [cx + rx * Math.cos((2 * Math.PI * i) / n), cy + ry * Math.sin((2 * Math.PI * i) / n)] as P);
 const loop = (pts: P[], wobble = 1.6) => stroke(pts, true, wobble, 7);
+/** A polygon drawn with straight-ish sides: extra control points along each edge keep the spline from rounding it off. */
+const poly = (pts: P[], wobble = 1.6, perEdge = 3) =>
+  loop(
+    pts.flatMap((a, i) => {
+      const b = pts[(i + 1) % pts.length]!;
+      return Array.from({ length: perEdge }, (_, k) => [a[0] + ((b[0] - a[0]) * k) / perEdge, a[1] + ((b[1] - a[1]) * k) / perEdge] as P);
+    }),
+    wobble,
+  );
 const line = (pts: P[], wobble = 1.4) => stroke(pts, false, wobble, 8);
 
 const fixtures: Record<string, P[][]> = {
@@ -270,6 +279,42 @@ const fixtures: Record<string, P[][]> = {
     loop(circle(500, 210, 58, 56, 12), 1),
     loop([[440, 160], [560, 160], [545, 70], [455, 70]], 1),
     loop([[500, 212], [585, 225], [500, 228]], 0.6),
+  ],
+  // Front view: table drawn the quick way, four wobbly legs in a row (back legs a bit shorter).
+  table: [
+    poly([[230, 300], [770, 300], [770, 345], [230, 345]], 1.8, 4),
+    line([[262, 345], [258, 470], [266, 602]], 2.2),
+    line([[392, 345], [397, 455], [391, 566]], 2.2),
+    line([[606, 345], [601, 455], [608, 572]], 2.2),
+    line([[738, 345], [743, 470], [735, 598]], 2.2),
+  ],
+  // Front view: tree with a two-line trunk and a bumpy cloud crown.
+  tree: [
+    loop(
+      Array.from({ length: 14 }, (_, i) => {
+        const a = (2 * Math.PI * i) / 14;
+        const r = i % 2 ? 150 : 185;
+        return [500 + r * Math.cos(a) * 1.15, 255 + r * Math.sin(a)] as P;
+      }),
+      2.0,
+    ),
+    line([[476, 640], [483, 530], [478, 420]], 1.8),
+    line([[526, 640], [519, 530], [523, 420]], 1.8),
+  ],
+  // Side view: chair with a tall back, thin seat and one front and one back leg.
+  chair2: [
+    poly([[380, 380], [640, 380], [640, 410], [380, 410]], 1.6),
+    poly([[380, 150], [412, 150], [412, 380], [380, 380]], 1.6),
+    line([[394, 410], [389, 520], [393, 622]], 2.0),
+    line([[624, 410], [629, 515], [626, 616]], 2.0),
+  ],
+  // Side view: boxy car, wobbly body, two wheels and two windows.
+  car2: [
+    poly([[150, 450], [150, 330], [260, 320], [330, 230], [650, 230], [720, 320], [850, 340], [855, 450]], 2.2, 2),
+    loop(circle(300, 455, 62, 62, 12), 1.8),
+    loop(circle(700, 455, 62, 62, 12), 1.8),
+    poly([[350, 320], [380, 252], [498, 252], [498, 320]], 1.4),
+    poly([[530, 320], [530, 252], [630, 252], [690, 320]], 1.4),
   ],
 };
 

@@ -55,6 +55,8 @@ export type Shape =
       points?: Vec2[];
       /** use the drawn outline: stroke ids, chained and closed (plane XY only) */
       strokes?: string[];
+      /** the cleaned-up outline of those strokes (compiler-made; used instead of looking them up) */
+      paths?: [number, number][][];
       depth: Num;
       offset?: Num;
       round?: Num;
@@ -66,6 +68,7 @@ export type Shape =
       points?: Vec2[];
       /** inflate the drawn outline (strokes chained and closed) */
       strokes?: string[];
+      paths?: [number, number][][];
       /** full thickness at the fattest point */
       depth: Num;
       offset?: Num;
@@ -79,6 +82,7 @@ export type Shape =
       profile?: Vec2[];
       /** revolve the drawn silhouette of these strokes around the axis */
       strokes?: string[];
+      paths?: [number, number][][];
       range?: Vec2;
       wall?: Num;
       smooth?: boolean;
@@ -89,9 +93,12 @@ export type Shape =
       sections?: LoftSection[];
       /** derive sections from the drawn silhouette of these strokes */
       strokes?: string[];
+      paths?: [number, number][][];
       range?: Vec2;
       /** depth (toward viewer) as a fraction of the drawn height, for stroke lofts */
       depthRatio?: Num;
+      /** stroke lofts: the same depth all along (the tallest section's), rounded off at the ends (vehicles) */
+      uniform?: boolean;
       shape?: "ellipse" | "round" | "rect";
       smooth?: boolean;
     }
@@ -100,6 +107,7 @@ export type Shape =
       points?: Vec3[];
       /** follow a drawn stroke (in the XY plane at depth z) */
       strokes?: string[];
+      paths?: [number, number][][];
       z?: Num;
       radius: Num;
       radiusEnd?: Num;
@@ -169,6 +177,11 @@ export interface Plan {
   view: "side" | "front" | "top" | "three_quarter";
   /** "z" when the drawing is a top view (gravity points into the page) */
   up?: "y" | "z";
+  /**
+   * Build from cleaned-up strokes (straight lines, exact circles, equal legs) rather than
+   * the exact hand-drawn ones. Absent means true. The original strokes are always kept.
+   */
+  clean?: boolean;
   features: Feature[];
   ambiguity?: Ambiguity | null;
   params: Param[];
@@ -228,6 +241,8 @@ export interface ObjectManifest {
   values: Record<string, number>;
   parts: PartManifest[];
   sketch: { strokes: Stroke[] };
+  /** built from cleaned-up strokes ("Clean") or the exact hand-drawn ones ("Hand-drawn") */
+  clean?: boolean;
   createdAt: number;
   /** current look ("sketch" = as built from the drawing) */
   style?: import("./look.ts").Style;

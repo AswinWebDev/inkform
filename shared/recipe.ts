@@ -40,6 +40,22 @@ export interface Recipe {
   shapes?: Shape[];
   /** repeat the part, e.g. legs or wheels */
   array?: { mode: "radial" | "linear"; count: number; step?: [number, number, number]; axis?: "x" | "y" | "z"; center?: [number, number, number] } | null;
+  /** body: cross-section shape ("round" = rounded box, for vehicles and furniture) */
+  section?: "ellipse" | "round";
+  /**
+   * Layout the compiler worked out for repeated parts (equal legs on one floor line,
+   * a back leg lined up behind its front leg, a leg snapped onto the table top). Relative to
+   * the part's own drawn geometry: scale about the centre of its bounding box, then move.
+   * Written by the compiler, never by the model.
+   */
+  fit?: RecipeFit;
+}
+
+export interface RecipeFit {
+  sx?: number;
+  sy?: number;
+  dx?: number;
+  dy?: number;
 }
 
 /** Control keys each recipe offers (ids become `${partId}__${key}`). */

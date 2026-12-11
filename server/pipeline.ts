@@ -166,18 +166,20 @@ export async function generate(obj: StoredObject, { emit }: GenerateOptions): Pr
           case "done": {
             usage = e.usage;
             obj.model = e.model;
-            // The final compile is authoritative (it may rename duplicate ids).
+            // The final compile is authoritative: it may rename duplicate ids, and it lays out
+            // repeated parts together (equal legs, legs moved into depth), which the per-part
+            // streamed compile could not. Every part is rebuilt; unchanged ones are cache hits.
             const finalIds = new Set(e.plan.parts.map((p) => p.id));
-            const missing = e.plan.parts.filter((p) => !obj.plan.parts.some((q) => q.id === p.id));
             obj.plan = { ...e.plan, parts: e.plan.parts };
             obj.recipes = e.recipes;
             for (const p of e.plan.params) if (!(p.id in obj.values)) obj.values[p.id] = p.value;
             for (const id of Object.keys(obj.parts)) if (!finalIds.has(id)) delete obj.parts[id];
-            for (const p of missing) {
+            for (const p of e.plan.parts) {
               pending.push(
                 enqueue(obj.id, async () => {
+                  const before = obj.parts[p.id]?.key;
                   const pm = await buildPart(obj, p.id);
-                  if (pm) emit({ type: "part", part: pm, params: paramManifests(obj), values: obj.values });
+                  if (pm && obj.parts[p.id]?.key !== before) emit({ type: "part", part: pm, params: paramManifests(obj), values: obj.values });
                 }),
               );
             }
