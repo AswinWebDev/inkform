@@ -71,6 +71,8 @@ button:disabled {
   height: 100dvh;
   display: grid;
   grid-template-rows: 56px 1fr;
+  /* never wider than the screen, whatever the top bar holds */
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
 }
 .topbar {
@@ -304,18 +306,20 @@ button:disabled {
   cursor: move;
 }
 /* Paint-style tool rail on the left of the drawing surface */
-.pad-rail {
+.pad-rail-wrap {
   position: absolute;
   top: 8px;
   left: 8px;
-  bottom: 8px;
+  max-height: calc(100% - 16px);
+  z-index: 2;
+  --scroll-fade: var(--card);
+}
+.pad-rail {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
   padding: 4px;
-  max-height: calc(100% - 16px);
-  height: fit-content;
   overflow-y: auto;
   scrollbar-width: none;
   background: color-mix(in srgb, var(--card) 92%, transparent);
@@ -1346,14 +1350,14 @@ button:disabled {
     flex-basis: 100%;
   }
   /* phones: the tool rail runs along the top */
-  .pad-rail {
+  .pad-rail-wrap {
     top: 6px;
     left: 6px;
     right: 6px;
-    bottom: auto;
-    flex-direction: row;
-    width: auto;
     max-height: none;
+  }
+  .pad-rail {
+    flex-direction: row;
     overflow-x: auto;
     overflow-y: hidden;
   }
@@ -1987,4 +1991,101 @@ button:disabled {
   height: 28px;
   min-width: 28px;
   padding: 0 4px;
+}
+
+/* ------------------------------------------------------------- rows that scroll sideways */
+.scroll-row {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+.scroll-row > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+/* a soft fade on the side with more to see */
+.scroll-row::before,
+.scroll-row::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+  z-index: 1;
+}
+.scroll-row::before {
+  left: 0;
+  background: linear-gradient(to right, var(--scroll-fade, var(--card)) 35%, transparent);
+}
+.scroll-row::after {
+  right: 0;
+  background: linear-gradient(to left, var(--scroll-fade, var(--card)) 35%, transparent);
+}
+.scroll-row.more-left::before,
+.scroll-row.more-right::after {
+  opacity: 1;
+}
+.scroll-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.scroll-arrow:hover {
+  background: var(--paper);
+}
+.scroll-arrow.left {
+  left: 0;
+}
+.scroll-arrow.right {
+  right: 0;
+}
+.look-row > .scroll-row {
+  flex: 1;
+  min-width: 0;
+  --scroll-fade: var(--paper);
+}
+/* the object list keeps its own height, so the empty space below it stays clickable */
+.rail > .scroll-row {
+  flex: 0 1 auto;
+  min-height: 0;
+  min-width: 0;
+  --scroll-fade: var(--paper);
+}
+/* the top bar's buttons stay right-aligned and scroll sideways when the screen is narrow */
+.topbar-scroll {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  margin-left: 10px;
+  --scroll-fade: color-mix(in srgb, var(--paper) 88%, white);
+}
+.topbar-scroll > .topbar-actions {
+  flex: 0 1 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.topbar .brand {
+  flex: none;
+}
+.menu.floating {
+  position: fixed;
+  max-width: calc(100vw - 16px);
+}
+/* the drawing pad's tool rail floats over the canvas (beats the generic .scroll-row position) */
+.scroll-row.pad-rail-wrap {
+  position: absolute;
 }

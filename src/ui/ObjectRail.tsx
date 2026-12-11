@@ -9,6 +9,7 @@ function pick(o: SceneObject) {
   requestFocus(o.key);
 }
 import { Icon, Spinner } from "./Icon.tsx";
+import { ScrollRow } from "./ScrollRow.tsx";
 
 export function SketchThumb({ o, size = 72 }: { o: SceneObject; size?: number }) {
   const paths = useMemo(() => {
@@ -181,11 +182,11 @@ export function ObjectRail() {
             <Icon name="pencil" />
           </button>
         ) : null}
-        <div className="rail-list">
+        <ScrollRow className="rail-list" active={selection?.key}>
           {objects.map((o) => (
             <MiniCard key={o.key} o={o} selected={selection?.key === o.key} />
           ))}
-        </div>
+        </ScrollRow>
       </aside>
     );
   }
@@ -212,11 +213,11 @@ export function ObjectRail() {
           <Icon name="restart" size={13} /> Start over
         </button>
       ) : null}
-      <div className="rail-list">
+      <ScrollRow className="rail-list" active={selection?.key}>
         {objects.map((o) => (
           <Card key={o.key} o={o} selected={selection?.key === o.key} newest={o.key === newest} />
         ))}
-      </div>
+      </ScrollRow>
     </aside>
   );
 }

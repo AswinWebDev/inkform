@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { DrawPad } from "./draw/DrawPad.tsx";
 import { EXPORT_FORMATS, exportScene, type ExportFormat } from "./export.ts";
 import {
@@ -20,6 +21,7 @@ import {
   useStore,
 } from "./state/store.ts";
 import { Icon } from "./ui/Icon.tsx";
+import { ScrollRow } from "./ui/ScrollRow.tsx";
 import { Inspector } from "./ui/Inspector.tsx";
 import { ObjectRail } from "./ui/ObjectRail.tsx";
 import { Viewport } from "./viewport/Viewport.tsx";
@@ -43,7 +45,7 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
         <span className="brand-name">{APP_NAME}</span>
         <span className="brand-tag">draw it · Blender builds it · tap to tweak</span>
       </a>
-      <div className="topbar-actions">
+      <ScrollRow className="topbar-actions" wrapClassName="topbar-scroll">
         {hasReady ? (
           <button type="button" className="tool" onClick={() => requestFocus("*")} title="Show everything (F)" aria-label="Show everything">
             <Icon name="frame" />
@@ -97,7 +99,7 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
             Make your own
           </a>
         )}
-      </div>
+      </ScrollRow>
     </header>
   );
 }
@@ -110,13 +112,27 @@ function ExportMenu({ disabled }: { disabled: boolean }) {
   const count = useStore((s) => s.objects.filter((o) => o.status === "ready").length);
   const [scope, setScope] = useState<"object" | "scene">("object");
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  // the menu floats over the page (the top bar's buttons may scroll sideways on a phone)
+  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
   useEffect(() => {
     if (!open) return;
+    const r = ref.current?.getBoundingClientRect();
+    if (r) setAt({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
     const close = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (!ref.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false);
     };
+    const shut = () => setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
+    window.addEventListener("resize", shut);
+    window.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("resize", shut);
+      window.removeEventListener("keydown", esc);
+    };
   }, [open]);
   useEffect(() => {
     setScope(selected ? "object" : "scene");
@@ -139,8 +155,9 @@ function ExportMenu({ disabled }: { disabled: boolean }) {
         <Icon name="download" />
         <span className="label">Export</span>
       </button>
-      {open ? (
-        <div className="menu" role="menu">
+      {open && at
+        ? createPortal(
+        <div className="menu floating" role="menu" ref={menuRef} style={{ top: at.top, right: at.right }}>
           <div className="seg" role="radiogroup" aria-label="What to export">
             <button type="button" role="radio" aria-checked={scope === "object"} className={scope === "object" ? "on" : ""} disabled={!selected} onClick={() => setScope("object")} title={selected ? undefined : "Tap an object first"}>
               {selected ? selected.title : "Selected object"}
@@ -158,8 +175,10 @@ function ExportMenu({ disabled }: { disabled: boolean }) {
               </button>
             );
           })}
-        </div>
-      ) : null}
+        </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

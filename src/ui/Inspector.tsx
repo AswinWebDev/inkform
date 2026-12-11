@@ -28,6 +28,7 @@ import {
   type SceneObject,
 } from "../state/store.ts";
 import { Icon, Spinner } from "./Icon.tsx";
+import { ScrollRow } from "./ScrollRow.tsx";
 
 interface PanelState {
   text: string;
@@ -264,7 +265,7 @@ function LookBar({ o }: { o: SceneObject }) {
         </button>
       ) : null}
       <div className="look-row">
-        <div className="look-styles" role="radiogroup" aria-label="Look">
+        <ScrollRow className="look-styles" role="radiogroup" aria-label="Look" active={style}>
           {STYLES.map((st) => (
             <button
               key={st}
@@ -279,7 +280,7 @@ function LookBar({ o }: { o: SceneObject }) {
               {STYLE_LABELS[st]}
             </button>
           ))}
-        </div>
+        </ScrollRow>
         <button
           type="button"
           className={`tool animate${o.animate ? " on" : ""}`}
@@ -339,7 +340,7 @@ function ObjectMotionBar({ o }: { o: SceneObject }) {
   return (
     <div className="motion-bar">
       <span className="motion-label">Motion</span>
-      <div className="motion-chips" role="radiogroup" aria-label="How the object moves">
+      <ScrollRow className="motion-chips" role="radiogroup" aria-label="How the object moves" active={chosen ?? "auto"}>
         <button type="button" role="radio" aria-checked={!chosen} className={!chosen ? "on" : ""} onClick={() => void setObjectMotion(o.key, "auto")} title="Let the AI pick">
           Auto{!chosen && auto ? ` · ${OBJECT_MOTION_LABELS[auto]}` : ""}
         </button>
@@ -348,7 +349,7 @@ function ObjectMotionBar({ o }: { o: SceneObject }) {
             {OBJECT_MOTION_LABELS[m]}
           </button>
         ))}
-      </div>
+      </ScrollRow>
       <label className="motion-speed" title="Speed">
         <span>Speed</span>
         <input type="range" min={0.25} max={3} step={0.05} value={speed} onChange={(e) => setMotionSpeed(o.key, Number(e.target.value))} aria-label="Animation speed" />
@@ -369,7 +370,7 @@ function PartMotionBar({ o, partId }: { o: SceneObject; partId: string }) {
   return (
     <div className="motion-bar">
       <span className="motion-label">Motion</span>
-      <div className="motion-chips" role="radiogroup" aria-label="How this part moves">
+      <ScrollRow className="motion-chips" role="radiogroup" aria-label="How this part moves" active={`${partId}:${chosenKind ?? "auto"}`}>
         <button type="button" role="radio" aria-checked={!chosenKind} className={!chosenKind ? "on" : ""} onClick={() => void setPartMotion(o.key, partId, "auto")} title="Let the AI pick">
           Auto{!chosenKind && o.look ? ` · ${PART_MOTION_LABELS[m.kind]}` : ""}
         </button>
@@ -378,7 +379,7 @@ function PartMotionBar({ o, partId }: { o: SceneObject; partId: string }) {
             {PART_MOTION_LABELS[k]}
           </button>
         ))}
-      </div>
+      </ScrollRow>
       {hasAxis ? (
         <div className="motion-axis" role="radiogroup" aria-label="Axis">
           <span>Axis</span>

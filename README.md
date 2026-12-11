@@ -86,6 +86,10 @@ tails wag, and the whole object can fly, float, swim or hop.
 - **Draw on it.** Your original drawing appears faintly under the pad; draw wheels under a plane or apples
   on a tree and only the new lines are read and built, attached to the parts they touch.
 - **Type it.** "Add a propeller", "add a hat": the remix model adds or reshapes parts.
+- **Say what it is.** "It's a fan", "this is a ceiling fan", "not a propeller, a fan" reads the drawing
+  again as that thing (undoable); with one part selected it rebuilds that part as the real thing
+  (`src/state/identity.ts`).
+- **Paint works in every look.** With "Real" on, a new colour (or finish) repaints the look too.
 - **Add to it ideas.** Each generated panel offers 3–4 one-tap add-ons that suit the object.
 - **Repeated parts move together.** Four legs drawn separately share their controls, so one leg's length
   slider lengthens every leg (`shared/links.ts`).
@@ -123,7 +127,11 @@ instantly, attached parts follow, and each drag is one undo step (`src/viewport/
 view lists every part (select, hide, delete). **Motion** lets you choose how things move instead of the AI:
 the whole object (Turntable, Fly, Float, Hop, Swim, Drive, Breathe) with a speed, and each part (Spin, Sway,
 Flap, Wag, Bob, Pulse) around X, Y or Z. Exported GLB files carry the animation, sampled from the same
-motion functions the viewer plays.
+motion functions the viewer plays. Spinning parts that touch or hang together (a fan's hub and its
+blades) turn as one rotor about the hub, about the rotor's thinnest side unless you picked an axis
+(`shared/rotor.ts`, used by the viewer and the export alike). Rows that don't fit (motion chips, look
+tabs, the phone top bar and tool rail) get arrow buttons at the side with more to see
+(`src/ui/ScrollRow.tsx`).
 
 ## Export and clean view
 

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { normalizeStrokes } from "../../shared/geometry.ts";
 import { addDrawing, closeDraw, generate, getObject, useStore, type RawStroke } from "../state/store.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { ScrollRow } from "../ui/ScrollRow.tsx";
 import { fitImage, padToImage, segmentItem, type Rect, type Segment } from "./photo/segment.ts";
 import { dragBox, polygonPoints, SHAPE_TOOLS, shapePoints, translatePoints, type Pt, type ShapeTool } from "./shapes.ts";
 
@@ -645,7 +646,7 @@ export function DrawPad() {
             onPointerCancel={onUp}
             onDoubleClick={() => tool === "polygon" && corners.length >= 3 && finishPolygon()}
           />
-          <div className="pad-rail" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+          <ScrollRow wrapClassName="pad-rail-wrap" className="pad-rail" role="toolbar" aria-label="Drawing tools" active={tool}>
             {toolBtn("pen", "pencil", "Pen (P)")}
             {toolBtn("eraser", "eraser", "Eraser: wipes whole strokes (E)")}
             {toolBtn("move", "move", "Move a line or shape (M)")}
@@ -660,7 +661,7 @@ export function DrawPad() {
                 {photo ? toolBtn("pick", "pick", "Pick an item: drag a box around it (I)") : null}
               </>
             ) : null}
-          </div>
+          </ScrollRow>
           <input
             ref={fileInput}
             type="file"
