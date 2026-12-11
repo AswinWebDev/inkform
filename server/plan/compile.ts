@@ -16,6 +16,8 @@ import { chainStrokes, envelope, strokeLength, uniformTaper, type Pt } from "../
 import { cleanOutline, cleanStroke, closeNearLoop } from "../../shared/cleanup.ts";
 import { normalizePart, normalizePlan, slug, softenShapes } from "./normalize.ts";
 import { layoutRecipes, splitBundles } from "./layout.ts";
+import { defaultValues } from "./resolve.ts";
+import { touchParents } from "./touch.ts";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -804,9 +806,8 @@ export function compileRecipes(raw: unknown, strokes: Stroke[], opts: CompileOpt
   let ambiguity: Ambiguity | null = header.ambiguity ?? null;
   if (ambiguity && ambiguity.options.length < 2) ambiguity = null;
   if (!parts.length) warn("no usable parts");
-  return {
-    plan: { ...header, clean, features, ambiguity, params, parts },
-    recipes: kept,
-    warnings,
-  };
+  const plan: Plan = { ...header, clean, features, ambiguity, params, parts };
+  // invented pieces left hanging in the air (a neck under a heart) move until they meet their parent
+  touchParents(plan, kept, strokes, defaultValues(params), { log: (m) => warn(`touch: ${m}`) });
+  return { plan, recipes: kept, warnings };
 }

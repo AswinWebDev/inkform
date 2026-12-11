@@ -81,6 +81,12 @@ tails wag, and the whole object can fly, float, swim or hop.
   the part they decorate by a fixed Blender op (`stick_to_parent`): each piece is ray-cast onto the parent's
   real mesh in world space and turned to lie along it. They follow when the parent changes
   (`server/plan/stick.ts`).
+- **Add-ons don't float.** Pieces the model invents (a balloon's neck, knot and string, a brace between
+  table legs) that hang in the air next to the part they belong to are moved, as one group, until they
+  meet it: a straight move when they are apart along one axis, else toward the nearest point. Only the
+  pieces' own numbers shift; drawn parts, decorations and things that float on purpose (sparks, steam,
+  a shadow) stay put, and so do pieces attached to nothing (`server/plan/touch.ts`, run after every
+  full compile, "Add to it" and Real shape).
 - **Soft things are puffy.** Balloons, hearts, pillows and clouds that a model writes are inflated outlines,
   never deep slabs; models can ask for exact named outlines (heart, star, cloud, teardrop…).
 - **Draw on it.** Your original drawing appears faintly under the pad; draw wheels under a plane or apples
@@ -223,7 +229,8 @@ scripts/        Smoke tests, evaluation, fixture generator
 - One drawing is one view; depth is inferred. Front views of things that point at you (a snowman's nose)
   are sometimes built sideways.
 - Remix ("Add a wingtip tank") writes new geometry from coordinates, so placement can be approximate
-  (decorations are snapped onto the surface; structural add-ons are not).
+  (decorations are snapped onto the surface; structural add-ons are moved until they touch their parent,
+  which joins them but may not be where a person would put them).
 - Photo picking is colour-based: an item whose colour matches its background, or a busy background, may
   need a tighter box or a touch-up with the eraser; lighting can give a round body a slight waist.
 - Animations are exported in GLB only (USDZ, OBJ and STL are static).

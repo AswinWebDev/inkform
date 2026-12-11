@@ -8,6 +8,7 @@ import { env } from "../env.ts";
 import { buildPart, friendlyError } from "../pipeline.ts";
 import { compileRecipe, newBBoxCache } from "../plan/compile.ts";
 import { withStuckChildren } from "../plan/stick.ts";
+import { touchParents } from "../plan/touch.ts";
 import { round } from "../../shared/geometry.ts";
 import { renderSketch } from "../sketch/raster.ts";
 import { manifest, save, type StoredObject } from "../store.ts";
@@ -166,9 +167,11 @@ async function applyParts(
     const parts = f.parts.filter((id) => changed.includes(id));
     if (parts.length && !obj.plan.features.some((g) => g.text === f.text)) obj.plan.features.push({ text: f.text, parts });
   }
+  // invented add-ons left hanging in the air (a neck under a heart) move until they meet their parent
+  const touched = touchParents(obj.plan, obj.recipes, obj.strokes, obj.values, { focus: new Set(changed), log: (m) => console.log(`[touch ${obj.id}] ${m}`) });
   obj.structureRev++;
   invalidatePanels(obj.id);
-  for (const id of withStuckChildren(obj.plan.parts, changed)) {
+  for (const id of withStuckChildren(obj.plan.parts, [...changed, ...touched])) {
     try {
       const pm = await buildPart(obj, id);
       if (pm) emit({ type: "part", part: pm, params: manifest(obj).params, values: obj.values });

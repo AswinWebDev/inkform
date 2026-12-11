@@ -13,6 +13,7 @@ import { env } from "../env.ts";
 import { removeParts } from "../edit.ts";
 import { buildPart, enqueue } from "../pipeline.ts";
 import { compileRecipe, newBBoxCache } from "../plan/compile.ts";
+import { touchParents } from "../plan/touch.ts";
 import { withStuckChildren } from "../plan/stick.ts";
 import { parseRealSpec, partWorldBox, realBox, realRecipes, unionBox, isBox, type Box3, type RealSpec } from "../plan/real.ts";
 import { planTransforms, resolvePart, strokeMap } from "../plan/resolve.ts";
@@ -220,6 +221,10 @@ export function applyRealSpec(obj: StoredObject, partId: string, spec: RealSpec,
     built.push(out.part.id);
   });
   if (!built.includes(partId)) throw new Error("That couldn't be rebuilt. Try telling me what it is.");
+  // pieces framed in the part's box can miss its real outline (a neck under a heart's tip): they move to meet it
+  for (const id of touchParents(obj.plan, obj.recipes, obj.strokes, obj.values, { focus: new Set(built), log: (m) => console.log(`[touch ${obj.id}] ${m}`) })) {
+    if (!built.includes(id)) built.push(id);
+  }
   return { built, removed: [...gone] };
 }
 
