@@ -143,6 +143,8 @@ export interface Part {
   visible?: Num;
   /** id of the part this one is attached to: its pivot follows the parent's transform */
   on?: string;
+  /** "surface": its pieces are moved onto the parent's surface in Blender (confetti, spots, eyes) */
+  stick?: "surface" | "none";
 }
 
 export type ParamKind = "length" | "angle" | "count" | "factor" | "toggle";
@@ -204,6 +206,8 @@ export interface ConcretePart {
   rotate?: [number, number, number];
   scale?: [number, number, number];
   visible: boolean;
+  /** the parent's resolved shapes and transform, when this part's pieces stick to its surface */
+  stick?: Record<string, unknown>;
 }
 
 /** Metadata the browser needs for one part (from the same asset revision). */

@@ -31,6 +31,8 @@ export interface StoredObject {
   structureRev: number;
   strokes: Stroke[];
   hint?: string;
+  /** the photo the person picked the item from (file in the object folder) */
+  photo?: string;
   plan: Plan;
   recipes: Recipe[];
   values: Record<string, number>;
@@ -58,9 +60,10 @@ export function objectDir(id: string): string {
   return path.join(OBJECTS_DIR, id);
 }
 
-export function createObject(strokes: Stroke[], hint?: string): StoredObject {
+export function createObject(strokes: Stroke[], hint?: string, photo?: { data: Buffer; mime: string }): StoredObject {
   const id = newId();
   const now = Date.now();
+  const photoFile = photo ? (photo.mime === "image/png" ? "photo.png" : "photo.jpg") : undefined;
   const obj: StoredObject = {
     id,
     createdAt: now,
@@ -74,9 +77,11 @@ export function createObject(strokes: Stroke[], hint?: string): StoredObject {
     values: {},
     parts: {},
     status: "generating",
+    ...(photoFile ? { photo: photoFile } : {}),
   };
   objects.set(id, obj);
   fs.mkdirSync(path.join(objectDir(id), "parts"), { recursive: true });
+  if (photo && photoFile) fs.writeFileSync(path.join(objectDir(id), photoFile), photo.data);
   saveNow(obj);
   return obj;
 }

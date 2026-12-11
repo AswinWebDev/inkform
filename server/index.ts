@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { parsePhoto } from "./photo.ts";
 import path from "node:path";
 import express, { type Request, type Response } from "express";
 import { FINISHES } from "../shared/plan.ts";
@@ -85,7 +86,9 @@ app.post("/api/objects", async (req, res) => {
   if (!allowGeneration(req)) return void res.status(429).json({ error: "You've made a lot of objects this hour. Try again a bit later." });
   const { strokes: norm } = normalizeStrokes(strokes);
   const hint = typeof req.body?.hint === "string" ? req.body.hint.slice(0, 200) : undefined;
-  const obj = createObject(norm, hint);
+  const photo = parsePhoto(req.body?.photo);
+  if (typeof photo === "string") return void res.status(400).json({ error: photo });
+  const obj = createObject(norm, hint, photo ?? undefined);
   const out = ndjson(res);
   out.send({ type: "object", id: obj.id } satisfies JobEvent);
   // keep generating even if the browser disconnects; the result is stored

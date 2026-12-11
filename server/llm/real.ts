@@ -13,6 +13,7 @@ import { env } from "../env.ts";
 import { removeParts } from "../edit.ts";
 import { buildPart, enqueue } from "../pipeline.ts";
 import { compileRecipe, newBBoxCache } from "../plan/compile.ts";
+import { withStuckChildren } from "../plan/stick.ts";
 import { parseRealSpec, partWorldBox, realBox, realRecipes, unionBox, isBox, type Box3, type RealSpec } from "../plan/real.ts";
 import { planTransforms, resolvePart, strokeMap } from "../plan/resolve.ts";
 import { manifest, save, type StoredObject } from "../store.ts";
@@ -49,12 +50,13 @@ First recall a reference for the real thing, then build it:
 6. "replaces": ids of other parts that are really pieces of this same thing and are rebuilt by it (the keys or
    buttons drawn on a keyboard). Never list unrelated parts.
 7. "components": at most 10 pieces that make the real thing recognisable, each
-   {"name","shape":"box|cylinder|ball|cone|torus","axis":"x|y|z","at":[x,y,z],"size":[x,y,z],
+   {"name","shape":"box|cylinder|ball|cone|torus|heart|star","axis":"x|y|z","at":[x,y,z],"size":[x,y,z],
     "round":0..0.5,"taper":0..1,"grid":{"count":[nx,ny,nz],"span":[sx,sy,sz]},"color":"#rrggbb",
     "finish":"matte|satin|glossy|ceramic|metal|chrome|glass|wood|rubber|fabric|glow"}
    - "at" (centre) and "size" are FRACTIONS of the thing's box: x 0 = left .. 1 = right, y 0 = bottom .. 1 = top,
      z 0 = back .. 1 = front. The main body usually has "at":[0.5,0.5,0.5] or sits at the bottom.
    - "axis": the long axis of a cylinder / cone, the hole axis of a torus (ring).
+   - "heart" / "star": a puffy outline facing the viewer (heart balloons, star cushions), "size" z = its thickness.
    - "round": rounded edges (0 sharp, 0.2 soft, 0.5 pill). "taper": cones only (1 pointed).
    - "grid" repeats the piece: count copies along x, y, z, spread over span (fractions of the box) around "at"
      (keys: {"count":[14,1,5],"span":[0.9,0,0.75]} with "size" of ONE key). Use it for keys, buttons, windows,
@@ -236,7 +238,7 @@ export async function makeReal(obj: StoredObject, partId: string, hint: string |
     if (removed.length) emit({ type: "remove", ids: removed });
     obj.structureRev++;
     invalidatePanels(obj.id);
-    for (const id of built) {
+    for (const id of withStuckChildren(obj.plan.parts, built)) {
       const pm = await buildPart(obj, id);
       if (pm) emit({ type: "part", part: pm, params: manifest(obj).params, values: obj.values });
     }

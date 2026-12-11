@@ -9,12 +9,13 @@
  * monitor, ...) and turns the components into custom recipes made of fixed
  * primitives. Nothing the model writes is executed; every number is clamped.
  */
+import { outlinePoints } from "../../shared/outlines.ts";
 import { FINISHES, type ConcretePart, type Finish } from "../../shared/plan.ts";
 import type { Recipe } from "../../shared/recipe.ts";
 import { applyTransform, type V3 } from "../../shared/transform.ts";
 import { slug } from "./normalize.ts";
 
-export const REAL_SHAPES = ["box", "cylinder", "ball", "cone", "torus"] as const;
+export const REAL_SHAPES = ["box", "cylinder", "ball", "cone", "torus", "heart", "star"] as const;
 export type RealShape = (typeof REAL_SHAPES)[number];
 export const REAL_PLACES = ["as_drawn", "ground", "ground_in_front", "ground_behind"] as const;
 export type RealPlace = (typeof REAL_PLACES)[number];
@@ -418,6 +419,11 @@ function primitive(c: RealComponent, p: V3, size: V3): NonNullable<Recipe["shape
       b[ax] = b[ax]! + size[ax]! / 2;
       const end = c.shape === "cone" ? r * (1 - c.taper) : r;
       return { type: "cylinder", start: v(a), end: v(b), radius: r4(r), radiusEnd: r4(end), round: r4(c.shape === "cone" ? 0 : c.round * minSide) };
+    }
+    case "heart":
+    case "star": {
+      // a puffy outline facing the viewer (XY), as thick as its depth
+      return { type: "inflate", plane: "XY", points: outlinePoints(c.shape, [r4(p[0]), r4(p[1])], [size[0], size[1]]), depth: r4(size[2]), offset: r4(p[2]), smooth: true };
     }
     case "torus": {
       const thick = Math.max(size[ax]! / 2, 0.002);

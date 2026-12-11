@@ -16,6 +16,7 @@ import type { Recipe } from "../shared/recipe.ts";
 import { invalidatePanels } from "./llm/panel.ts";
 import { buildPart, enqueue } from "./pipeline.ts";
 import { compileRecipe, compileRecipes, newBBoxCache } from "./plan/compile.ts";
+import { withStuckChildren } from "./plan/stick.ts";
 import { manifest, objectDir, save, type StoredObject } from "./store.ts";
 
 export const PART_OPS = ["delete", "hide", "show", "duplicate", "mirror", "match", "gizmo"] as const;
@@ -250,7 +251,7 @@ export async function editPart(obj: StoredObject, partId: string, op: PartOp, fr
     }
     obj.structureRev++;
     invalidatePanels(obj.id);
-    for (const id of rebuild) await buildPart(obj, id);
+    for (const id of withStuckChildren(obj.plan.parts, rebuild)) await buildPart(obj, id);
     obj.rev++;
     save(obj);
   });

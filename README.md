@@ -61,8 +61,28 @@ stone, wood, leaf and fabric textures (no image files) and soft ambient occlusio
 and cel shading. **Animate** plays the chosen motions: wheels and propellers spin, leaves sway, wings flap,
 tails wag, and the whole object can fly, float, swim or hop.
 
+## Draw with shapes, or start from a photo
+
+- **Paint-style tools.** The pad's tool rail has Pen, Eraser, Move and shape tools: Line, Rectangle, Rounded
+  rectangle, Ellipse, Triangle, Polygon (click the corners), Diamond, Star and Heart. Shift draws squares,
+  circles and 45° lines; Alt draws from the centre. Shapes are exact point lists (`src/draw/shapes.ts`,
+  outlines from `shared/outlines.ts`), so the server reads them as ordinary, perfectly clean strokes.
+- **Photo to 3D.** Load a photo, drag a box around one thing in it, and Inkform outlines it
+  (`src/draw/photo/segment.ts`: colour models of the box's surroundings vs its middle, cleaned mask,
+  traced outline). It splits the silhouette into its body and thin attachments (a mug's handle) and keeps
+  see-through holes, so each becomes its own part. The outlines become editable strokes, and a crop of the
+  photo goes to the vision model as a third image for what it is, its colours and depth
+  (`server/photo.ts` checks it: JPEG/PNG only, size and pixel limits). The photo is never kept in
+  localStorage.
+
 ## Add to it
 
+- **Decorations sit on the surface.** Confetti, spots, eyes, buttons, highlights and logos are moved onto
+  the part they decorate by a fixed Blender op (`stick_to_parent`): each piece is ray-cast onto the parent's
+  real mesh in world space and turned to lie along it. They follow when the parent changes
+  (`server/plan/stick.ts`).
+- **Soft things are puffy.** Balloons, hearts, pillows and clouds that a model writes are inflated outlines,
+  never deep slabs; models can ask for exact named outlines (heart, star, cloud, teardrop…).
 - **Draw on it.** Your original drawing appears faintly under the pad; draw wheels under a plane or apples
   on a tree and only the new lines are read and built, attached to the parts they touch.
 - **Type it.** "Add a propeller", "add a hat": the remix model adds or reshapes parts.
@@ -194,7 +214,10 @@ scripts/        Smoke tests, evaluation, fixture generator
 
 - One drawing is one view; depth is inferred. Front views of things that point at you (a snowman's nose)
   are sometimes built sideways.
-- Remix ("Add a wingtip tank") writes new geometry from coordinates, so placement can be approximate.
+- Remix ("Add a wingtip tank") writes new geometry from coordinates, so placement can be approximate
+  (decorations are snapped onto the surface; structural add-ons are not).
+- Photo picking is colour-based: an item whose colour matches its background, or a busy background, may
+  need a tighter box or a touch-up with the eraser; lighting can give a round body a slight waist.
 - Animations are exported in GLB only (USDZ, OBJ and STL are static).
 
 ## Credits

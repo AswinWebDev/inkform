@@ -9,7 +9,12 @@ export type Stage = "reading" | "thinking" | "building" | "ready" | "failed";
 export interface RawStroke {
   id: string;
   points: number[][];
+  /** made with a shape tool (drawn crisp in the pad); the server sees ordinary points */
+  shape?: string;
 }
+
+/** Photos an object was picked from (JPEG data URLs), kept in memory only, never in localStorage. */
+const photos = new Map<string, string>();
 
 export interface SceneObject {
   key: string;
@@ -224,9 +229,11 @@ function pickKnown(values: Record<string, number>, params: ParamInfo[]) {
   return out;
 }
 
-export async function generate(rawStrokes: RawStroke[], padSize: [number, number], opts: { replaceKey?: string; hint?: string } = {}) {
+export async function generate(rawStrokes: RawStroke[], padSize: [number, number], opts: { replaceKey?: string; hint?: string; photo?: string } = {}) {
   const replacing = opts.replaceKey ? getObject(opts.replaceKey) : undefined;
   const key = replacing?.key ?? newKey();
+  if (opts.photo) photos.set(key, opts.photo);
+  const photo = opts.photo ?? photos.get(key);
   const base: SceneObject = {
     key,
     id: null,
@@ -257,7 +264,7 @@ export async function generate(rawStrokes: RawStroke[], padSize: [number, number
   set({ selection: null, drawOpen: false, drawFor: null });
   requestFocus(key);
   try {
-    for await (const e of api.generate(rawStrokes, opts.hint)) {
+    for await (const e of api.generate(rawStrokes.map((s) => ({ id: s.id, points: s.points })), opts.hint, photo)) {
       handleEvent(key, e);
     }
     const o = getObject(key);

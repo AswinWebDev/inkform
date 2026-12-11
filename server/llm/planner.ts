@@ -50,13 +50,15 @@ export function sketchImages(strokes: Stroke[]) {
   };
 }
 
-export function imagePart(png: Buffer): ChatCompletionContentPart {
-  return { type: "image_url", image_url: { url: `data:image/png;base64,${png.toString("base64")}` } };
+export function imagePart(png: Buffer, mime = "image/png"): ChatCompletionContentPart {
+  return { type: "image_url", image_url: { url: `data:${mime};base64,${png.toString("base64")}` } };
 }
 
 export interface PlanRequest {
   strokes: Stroke[];
   hint?: string;
+  /** a photo of the real thing the outline was picked from */
+  photo?: { data: Buffer; mime: string };
   model?: string;
   thinking?: "off" | "low" | "medium" | "high";
   signal?: AbortSignal;
@@ -79,7 +81,12 @@ async function planWith(model: string, req: PlanRequest): Promise<void> {
         { role: "system", content: PLANNER_SYSTEM },
         {
           role: "user",
-          content: [imagePart(clean), imagePart(grid), { type: "text", text: plannerUserText(strokeSummary(req.strokes), req.hint) }],
+          content: [
+            imagePart(clean),
+            imagePart(grid),
+            ...(req.photo ? [imagePart(req.photo.data, req.photo.mime)] : []),
+            { type: "text", text: plannerUserText(strokeSummary(req.strokes), req.hint, !!req.photo) },
+          ],
         },
       ],
     },

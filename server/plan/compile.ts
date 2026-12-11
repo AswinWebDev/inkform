@@ -14,7 +14,7 @@ import { CONTROL_DEFAULT_LABELS, MAKES, RECIPE_CONTROLS, type Make, type Recipe,
 import type { Ambiguity, Feature, Num, Param, Part, Plan, Shape, Stroke, Vec3 } from "../../shared/plan.ts";
 import { chainStrokes, envelope, strokeLength, uniformTaper, type Pt } from "../../shared/geometry.ts";
 import { cleanOutline, cleanStroke, closeNearLoop } from "../../shared/cleanup.ts";
-import { normalizePart, normalizePlan, slug } from "./normalize.ts";
+import { normalizePart, normalizePlan, slug, softenShapes } from "./normalize.ts";
 import { layoutRecipes, splitBundles } from "./layout.ts";
 
 type Obj = Record<string, unknown>;
@@ -391,12 +391,13 @@ function normalizeRecipe(raw: unknown, i: number, strokeIds: Set<string>, warn: 
     hinge,
     mirror: raw.mirror === "x" || raw.mirror === "z" ? raw.mirror : null,
     on: raw.on ? slug(raw.on, "") || undefined : undefined,
+    stick: raw.stick === "surface" || raw.stick === "none" ? raw.stick : undefined,
     anchor,
     hollow: raw.hollow === true,
     color: part?.color ?? "#c9ccd1",
     finish: part?.finish ?? "satin",
     labels,
-    shapes: make === "custom" ? (part?.shapes ?? []) : undefined,
+    shapes: make === "custom" ? softenShapes(part?.shapes ?? [], part?.name ?? id, part?.role) : undefined,
     array,
     section: raw.section === "round" ? "round" : raw.section === "ellipse" ? "ellipse" : undefined,
     fit: normalizeFit(raw.fit),
@@ -705,6 +706,7 @@ function compileOne(
     rotate,
     scale,
     on: rc.on,
+    ...(rc.stick ? { stick: rc.stick } : {}),
   };
   return { part, params };
 }

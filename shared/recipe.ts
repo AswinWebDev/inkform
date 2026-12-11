@@ -28,6 +28,8 @@ export interface Recipe {
   mirror?: "x" | "z" | null;
   /** id of the part this one is attached to */
   on?: string;
+  /** "surface": decorations whose pieces sit on the "on" part's surface (confetti, spots, eyes, logos) */
+  stick?: "surface" | "none";
   /** which side of the drawn bounding box it attaches/stands on */
   anchor?: "bottom" | "top" | "left" | "right" | "center";
   /** round: hollow vessel (cup, vase) */

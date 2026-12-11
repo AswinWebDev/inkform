@@ -68,7 +68,19 @@ Shapes for "custom" parts (coordinates in drawing units; X right, Y up, Z toward
 - {"type":"cylinder","start":[x,y,z],"end":[x,y,z],"radius":r,"radiusEnd":r2?}   (radiusEnd 0 = cone)
 - {"type":"torus","center":[x,y,z],"axis":"x|y|z","radius":R,"thickness":t,"arc":deg?}
 - {"type":"tube","points":[[x,y,z],...],"radius":r,"radiusEnd":r2?}
-- {"type":"extrude","plane":"XY|XZ|ZY","points":[[u,v],...],"depth":d,"offset":c}  (XZ: points are (x,z); ZY: (z,y))`;
+- {"type":"extrude","plane":"XY|XZ|ZY","points":[[u,v],...],"depth":d,"offset":c}  (XZ: points are (x,z); ZY: (z,y))
+- {"type":"inflate","plane":"XY|XZ|ZY","points":[[u,v],...],"depth":d,"offset":c}  a closed outline blown up like a
+  balloon, thickest in the middle ("depth" = full thickness)
+- Named outlines instead of points, for extrude and inflate: "outline":"heart|star|circle|teardrop|cloud|rounded_rect|
+  crescent|leaf|diamond|triangle|hexagon" with "center":[x,y,z] and "size":[w,h] in the shape's plane (a star takes
+  "tips":5), e.g. {"type":"inflate","outline":"heart","center":[0,0.3,0],"size":[1.2,1.1],"depth":0.7}
+- SOFT things (balloons, hearts, pillows, cushions, clouds, plush toys, blobs, buns) are "inflate", never a deep
+  "extrude". Flat things (cookies, signs, badges, coins) are a thin "extrude".
+- DECORATIONS sitting on another part's surface (confetti, sprinkles, spots, dots, eyes, buttons, logos, stickers,
+  highlights, studs, gems, seeds) are one custom part with "on" set to that part and "stick":"surface": put each
+  piece roughly where it goes and keep pieces small and flat (a thin disc or a flattened ellipsoid); Blender moves
+  every piece onto the real surface and turns it to lie on it. Never use "stick" for things that hang off or
+  stand out (strings, handles, legs, candles, ears).`;
 
 export const PLANNER_SYSTEM = `You are the modeling engine of a 3D sketchbook. A person drew something by hand.
 You decide what each stroke is and how Blender should build it. Blender builds every part from the
@@ -109,7 +121,7 @@ HOW TO BUILD A PART ("make")
 PART FIELDS (include only what matters)
 {"id":"snake_case","name":"Handle","role":"few words","strokes":["s6"],"make":"tube",
  "axis":"x|y","depth":0.85,"thickness":0.03,"z":0.1,"hinge":"top|bottom|left|right",
- "mirror":"z|x","on":"parent_id","anchor":"bottom|top|left|right|center","hollow":false,
+ "mirror":"z|x","on":"parent_id","anchor":"bottom|top|left|right|center","hollow":false,"stick":"surface",
  "color":"#rrggbb","finish":"matte|satin|glossy|ceramic|metal|chrome|glass|wood|rubber|fabric|glow",
  "labels":{"thickness":"Handle thickness","length":"Handle length","size":"Handle size"},
  "section":"round",
@@ -174,10 +186,13 @@ OUTPUT: one JSON object, nothing else, keys in this order:
 {"subject":"what it is","title":"2-4 word name","view":"side|front|top|three_quarter",
  "features":[{"text":"...","parts":["..."]}],"ambiguity":null,"parts":[...]}`;
 
-export function plannerUserText(strokeSummary: string, hint?: string): string {
+export function plannerUserText(strokeSummary: string, hint?: string, photo = false): string {
   return [
     "Image 1 is the drawing as the person sees it. Image 2 is the same drawing with the coordinate grid",
     "(drawing units) and each stroke coloured and labelled with its id.",
+    photo
+      ? "Image 3 is a photo of the real thing: the outline (and any inner shapes) were picked from it. Use it to know what it is, its real colours, materials and how deep it is; the strokes still define the silhouette and where each part is."
+      : "",
     "",
     "Stroke data (simplified polylines in drawing units, x then y):",
     strokeSummary,

@@ -17,6 +17,7 @@ import { planSketch, type Usage } from "./llm/planner.ts";
 import { chooseLook, heuristicLook } from "./llm/look.ts";
 import { reviewReading } from "./llm/review.ts";
 import { paramUsage, planTransforms, resolvePart, sanitizeValues, strokeMap } from "./plan/resolve.ts";
+import { shouldStick, stickPayload, withStuckChildren } from "./plan/stick.ts";
 import { manifest, objectDir, partManifest, save, type StoredObject } from "./store.ts";
 
 export type JobEvent =
@@ -30,7 +31,9 @@ export type JobEvent =
 
 /** Geometry key: node-level transforms (move/rotate/scale) are excluded on purpose. */
 function geometryKey(c: ConcretePart): string {
+  // a part stuck to its parent is placed in world space: its own transform shapes the build too
   const { move: _m, rotate: _r, scale: _s, ...geo } = c;
+  if (c.stick) return crypto.createHash("sha1").update(JSON.stringify(c)).digest("base64url").slice(0, 16);
   return crypto.createHash("sha1").update(JSON.stringify(geo)).digest("base64url").slice(0, 16);
 }
 
@@ -79,17 +82,25 @@ export async function buildPart(obj: StoredObject, partId: string): Promise<Part
   const part = obj.plan.parts.find((p) => p.id === partId);
   if (!part) return null;
   const transforms = planTransforms(obj.plan, obj.values);
-  const { concrete, errors } = resolvePart(part, obj.values, strokeMap(obj.strokes), transforms.get(partId));
+  const sm = strokeMap(obj.strokes);
+  const { concrete, errors } = resolvePart(part, obj.values, sm, transforms.get(partId));
   const style = styleOf(obj, partId);
   if (style) concrete.style = style;
+  // decorations (confetti, spots, eyes) are moved onto the parent's real surface in Blender
+  const host = part.on ? obj.plan.parts.find((p) => p.id === part.on) : undefined;
+  if (host) {
+    const parent = resolvePart(host, obj.values, sm, transforms.get(host.id)).concrete;
+    if (shouldStick(part, concrete, parent)) concrete.stick = stickPayload(parent);
+  }
   const key = geometryKey(concrete);
   const file = `${partId}-${key}.glb`;
   const full = path.join(objectDir(obj.id), "parts", file);
   const prev = obj.parts[partId];
   let blenderErrors: string[] = [];
   if (!fs.existsSync(full)) {
-    const res = await blender().run<{ id: string; ok: boolean; stats: { errors: string[] } }>({ cmd: "build_part", part: concrete, glb: full }, 30_000);
+    const res = await blender().run<{ id: string; ok: boolean; stats: { errors: string[]; stick?: Record<string, unknown> } }>({ cmd: "build_part", part: concrete, glb: full }, 30_000);
     blenderErrors = res.stats?.errors ?? [];
+    if (res.stats?.stick) console.log(`[stick ${obj.id}] ${partId} ${JSON.stringify(res.stats.stick)}`);
   }
   const t = transforms.get(partId);
   obj.parts[partId] = {
@@ -107,6 +118,16 @@ function paramManifests(obj: StoredObject): ObjectManifest["params"] {
   return manifest(obj).params;
 }
 
+/** The object's photo for the vision model, if the person picked the item from one. */
+function readPhoto(obj: StoredObject): { data: Buffer; mime: string } | undefined {
+  if (!obj.photo || !/^photo\.(jpg|png)$/.test(obj.photo)) return undefined;
+  try {
+    return { data: fs.readFileSync(path.join(objectDir(obj.id), obj.photo)), mime: obj.photo.endsWith(".png") ? "image/png" : "image/jpeg" };
+  } catch {
+    return undefined;
+  }
+}
+
 export interface GenerateOptions {
   emit: (e: JobEvent) => void;
 }
@@ -122,6 +143,7 @@ export async function generate(obj: StoredObject, { emit }: GenerateOptions): Pr
     await planSketch({
       strokes: obj.strokes,
       hint: obj.hint,
+      photo: readPhoto(obj),
       onEvent: (e) => {
         switch (e.type) {
           case "thinking":
@@ -258,7 +280,7 @@ export async function setParams(obj: StoredObject, incoming: Record<string, unkn
     const affected = new Set<string>();
     for (const id of changed) for (const part of usage.affects.get(id) ?? []) affected.add(part);
     const parts: PartManifest[] = [];
-    for (const partId of affected) {
+    for (const partId of withStuckChildren(obj.plan.parts, affected)) {
       const pm = await buildPart(obj, partId);
       if (pm) parts.push(pm);
     }

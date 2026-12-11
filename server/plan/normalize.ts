@@ -3,6 +3,7 @@
  * or defaulted and reported as warnings instead of failing the whole object,
  * because one malformed part should not cost the user their drawing.
  */
+import { isOutline, outlinePoints } from "../../shared/outlines.ts";
 import {
   FINISHES,
   SHAPE_TYPES,
@@ -82,6 +83,23 @@ function points3(v: unknown): Vec3[] | undefined {
   return out.length ? out.slice(0, LIMITS.points) : undefined;
 }
 
+/**
+ * A named outline ({"outline":"heart","center":[x,y,z],"size":[w,h]}) becomes exact points in
+ * the shape's plane plus its depth offset; numbers only (expressions are not allowed here).
+ */
+function namedOutline(raw: Record<string, unknown>): { points: Vec2[]; offset: number } | null {
+  if (!isOutline(raw.outline)) return null;
+  const c = Array.isArray(raw.center) ? raw.center.map((v) => finite(v, 0)) : [0, 0, 0];
+  const [cx, cy, cz] = [c[0] ?? 0, c[1] ?? 0, c[2] ?? 0];
+  const sz = Array.isArray(raw.size) ? raw.size.map((v) => Math.min(Math.max(Math.abs(finite(v, 0.5)), 0.01), 8)) : [0.5, 0.5];
+  const size: [number, number] = [sz[0] ?? 0.5, sz[1] ?? sz[0] ?? 0.5];
+  const p = plane(raw.plane);
+  // XY: (x, y) at depth z; XZ: (x, z) at height y; ZY: (z, y) at x
+  const [center, offset]: [[number, number], number] = p === "XZ" ? [[cx, cz], cy] : p === "ZY" ? [[cz, cy], cx] : [[cx, cy], cz];
+  const opts = { points: finite(raw.points_count ?? raw.tips, 5), round: finite(raw.round, 0.3) };
+  return { points: outlinePoints(raw.outline, center, size, opts), offset };
+}
+
 function strokeIds(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const ids = v.map((s) => String(s).trim()).filter((s) => /^s\d{1,4}$/.test(s));
@@ -150,6 +168,10 @@ function shape(raw: unknown, warn: (m: string) => void): Shape | null {
       };
     }
     case "extrude": {
+      const named = namedOutline(raw);
+      if (named) {
+        return { type, plane: plane(raw.plane), points: named.points, depth: num(raw.depth) ?? 0.1, offset: named.offset, round: opt(num(raw.round)), smooth: false };
+      }
       const points = points2(raw.points);
       const strokes = strokeIds(raw.strokes);
       const depth = num(raw.depth);
@@ -166,6 +188,8 @@ function shape(raw: unknown, warn: (m: string) => void): Shape | null {
       };
     }
     case "inflate": {
+      const named = namedOutline(raw);
+      if (named) return { type, plane: plane(raw.plane), points: named.points, depth: num(raw.depth) ?? 0.2, offset: named.offset, smooth: true };
       const points = points2(raw.points);
       const strokes = strokeIds(raw.strokes);
       if ((!points || points.length < 3) && !strokes) return warn("inflate needs 3+ points or strokes"), null;
@@ -418,4 +442,28 @@ export function normalizePart(p: unknown, i: number, warn: (m: string) => void):
     visible: num(p.visible),
     on: p.on ? slug(p.on, "") || undefined : undefined,
   };
+}
+
+const SOFT_WORDS = [
+  "balloon", "heart", "pillow", "cushion", "cloud", "blob", "plush", "plushie", "bean", "beanbag", "marshmallow", "jelly",
+  "slime", "bubble", "puff", "bun", "dough", "mochi", "pouf", "squishy", "cotton", "ghost", "teddy", "stuffed", "soft",
+  "inflatable", "float", "gummy", "candy", "sweet", "bread", "loaf", "cookie", "dumpling",
+];
+
+/**
+ * Safety net for model-written geometry: a deep extrude of a soft thing (a heart balloon,
+ * a pillow) would be a flat-sided slab, so it becomes an inflated outline of the same size.
+ */
+export function softenShapes(shapes: Shape[], name: string, role?: string): Shape[] {
+  const words = `${name} ${role ?? ""}`.toLowerCase().split(/[^a-z]+/).map((w) => (w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w));
+  if (!words.some((w) => SOFT_WORDS.includes(w))) return shapes;
+  return shapes.map((s) => {
+    if (s.type !== "extrude" || !s.points || typeof s.depth !== "number") return s;
+    const pts = s.points.filter((p): p is [number, number] => typeof p[0] === "number" && typeof p[1] === "number");
+    if (pts.length < 3) return s;
+    const w = Math.max(...pts.map((p) => p[0])) - Math.min(...pts.map((p) => p[0]));
+    const h = Math.max(...pts.map((p) => p[1])) - Math.min(...pts.map((p) => p[1]));
+    if (s.depth < 0.45 * Math.min(w, h)) return s;
+    return { type: "inflate", plane: s.plane, points: s.points, depth: s.depth, offset: s.offset, smooth: true } as Shape;
+  });
 }

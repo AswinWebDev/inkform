@@ -300,6 +300,106 @@ button:disabled {
 .pad-canvas.tool-eraser {
   cursor: cell;
 }
+.pad-canvas.tool-move {
+  cursor: move;
+}
+/* Paint-style tool rail on the left of the drawing surface */
+.pad-rail {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  max-height: calc(100% - 16px);
+  height: fit-content;
+  overflow-y: auto;
+  scrollbar-width: none;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  z-index: 2;
+}
+.pad-rail .tool {
+  width: 34px;
+  min-width: 34px;
+  height: 32px;
+  padding: 0;
+  flex: none;
+}
+.rail-divider {
+  width: 22px;
+  height: 1px;
+  margin: 3px 0;
+  background: var(--line);
+  flex: none;
+}
+.pad-photo-bar {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  z-index: 2;
+}
+.pad-photo-bar input[type="range"] {
+  width: 96px;
+  accent-color: var(--accent);
+}
+.tool.small {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 4px;
+}
+.pad-photo-note {
+  font-size: 12px;
+  color: var(--muted);
+  padding-right: 4px;
+}
+.pad-pick-card,
+.pad-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  font-size: 14px;
+  white-space: nowrap;
+  z-index: 3;
+}
+.pad-notice {
+  padding: 8px 14px;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+.pad-pick-card label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+}
+.pad-empty-sub {
+  font-size: 13px;
+  opacity: 0.8;
+}
 .pad-empty {
   position: absolute;
   inset: 0;
@@ -1244,6 +1344,32 @@ button:disabled {
   .pad-samples {
     order: 3;
     flex-basis: 100%;
+  }
+  /* phones: the tool rail runs along the top */
+  .pad-rail {
+    top: 6px;
+    left: 6px;
+    right: 6px;
+    bottom: auto;
+    flex-direction: row;
+    width: auto;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .rail-divider {
+    width: 1px;
+    height: 22px;
+    margin: 0 3px;
+  }
+  .pad-photo-bar {
+    top: 54px;
+  }
+  .pad-pick-card {
+    white-space: normal;
+    flex-wrap: wrap;
+    justify-content: center;
+    width: calc(100% - 24px);
   }
   .make {
     height: 46px;

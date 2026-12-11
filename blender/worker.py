@@ -772,6 +772,196 @@ def plan_rotation_matrix(rot_deg):
     return C @ r_plan @ C_INV
 
 
+# ---------------------------------------------------------------- stick to the parent
+
+STICK_MAX_GROUPS = 120
+
+
+def part_matrix(tf, bm):
+    """World matrix (Blender frame) of a part: p' = pivot + move + R*S*(p - pivot).
+    A part without a pivot pivots on the centre of its geometry, as in build_part."""
+    pivot = tf.get("pivot")
+    if pivot is None:
+        lo, hi, _ = bm_size(bm)
+        pivot_b = (lo + hi) / 2
+    else:
+        pivot_b = P(pivot)
+    sx, sy, sz = (float(a) for a in (tf.get("scale") or (1, 1, 1)))
+    if min(abs(sx), abs(sy), abs(sz)) < 1e-4:
+        raise ValueError("degenerate scale")
+    rot = plan_rotation_matrix(tf.get("rotate"))
+    scale_b = Matrix.Diagonal(Vector((sx, sz, sy, 1.0)))
+    move_b = P(tf.get("move") or (0, 0, 0))
+    m = Matrix.Translation(pivot_b + move_b) @ rot.to_4x4() @ scale_b @ Matrix.Translation(-pivot_b)
+    return m, pivot_b
+
+
+def vert_groups(bm):
+    """Connected pieces of the mesh, then pieces whose boxes touch merged into one group
+    (a bow made of three shapes moves as one; separate confetti dots each move alone)."""
+    bm.verts.ensure_lookup_table()
+    seen = set()
+    islands = []
+    for v in bm.verts:
+        if v.index in seen:
+            continue
+        stack = [v]
+        seen.add(v.index)
+        isl = []
+        while stack:
+            cur = stack.pop()
+            isl.append(cur)
+            for e in cur.link_edges:
+                o = e.other_vert(cur)
+                if o.index not in seen:
+                    seen.add(o.index)
+                    stack.append(o)
+        islands.append(isl)
+    boxes = []
+    for isl in islands:
+        lo = Vector((min(v.co.x for v in isl), min(v.co.y for v in isl), min(v.co.z for v in isl)))
+        hi = Vector((max(v.co.x for v in isl), max(v.co.y for v in isl), max(v.co.z for v in isl)))
+        boxes.append((lo, hi))
+    parent = list(range(len(islands)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(islands)):
+        for j in range(i + 1, len(islands)):
+            (a0, a1), (b0, b1) = boxes[i], boxes[j]
+            if all(min(a1[k], b1[k]) - max(a0[k], b0[k]) > 1e-5 for k in range(3)):
+                parent[find(i)] = find(j)
+    groups = {}
+    for i, isl in enumerate(islands):
+        groups.setdefault(find(i), []).extend(isl)
+    return list(groups.values())
+
+
+def face_samples(tree, pc, half, reach, a, s, direction, n=24):
+    """Where a grid of parallel rays meets the parent from one side: the visible face."""
+    others = [k for k in range(3) if k != a]
+    hits = []
+    for i in range(n):
+        for j in range(n):
+            o = pc.copy()
+            o[others[0]] = pc[others[0]] + half[others[0]] * (2 * (i + 0.5) / n - 1)
+            o[others[1]] = pc[others[1]] + half[others[1]] * (2 * (j + 0.5) / n - 1)
+            o[a] = pc[a] + s * (half[a] + reach)
+            loc, nor, _i, _d = tree.ray_cast(o, direction, reach * 3)
+            if loc is not None:
+                nor = nor.normalized()
+                hits.append((loc, -nor if nor.dot(direction) > 0 else nor))
+    return hits
+
+
+def stick_to_parent(bm, part, stats):
+    """Moves each piece of a decoration part (confetti, spots, a highlight, buttons) onto
+    its parent's real surface and turns flat pieces to lie along it. Works in world space
+    with both parts' transforms, so the pieces land where the parent actually is."""
+    from mathutils.bvhtree import BVHTree
+
+    st = part["stick"]
+    pbm, perrors = shapes_to_bmesh(st.get("shapes") or [])
+    if perrors:
+        stats["errors"].extend("stick parent: %s" % e for e in perrors)
+    apply_array(pbm, st.get("array"))
+    if len(pbm.faces) == 0:
+        pbm.free()
+        raise ValueError("parent has no surface")
+    m_par, _ = part_matrix(st, pbm)
+    bmesh.ops.transform(pbm, matrix=m_par, verts=pbm.verts)
+    if st.get("mirror") in ("x", "z"):
+        geom = list(pbm.verts) + list(pbm.edges) + list(pbm.faces)
+        dup = bmesh.ops.duplicate(pbm, geom=geom)
+        verts = [e for e in dup["geom"] if isinstance(e, bmesh.types.BMVert)]
+        flip = Matrix.Diagonal(Vector((-1.0, 1.0, 1.0, 1.0))) if st["mirror"] == "x" else Matrix.Diagonal(Vector((1.0, -1.0, 1.0, 1.0)))
+        bmesh.ops.transform(pbm, matrix=flip, verts=verts)
+    pbm.normal_update()
+    tree = BVHTree.FromBMesh(pbm)
+    plo, phi, _ = bm_size(pbm)
+    pc = (plo + phi) / 2
+    half = (phi - plo) / 2
+    reach = (phi - plo).length + 1.0
+    pbm.free()
+
+    m_child, pivot_b = part_matrix(part, bm)
+    if part.get("pivot") is None:
+        # keep the pivot build_part would have used before the pieces moved
+        part["pivot"] = [pivot_b.x, pivot_b.z, -pivot_b.y]
+    bmesh.ops.transform(bm, matrix=m_child, verts=bm.verts)
+    groups = vert_groups(bm)
+    info = {"pieces": len(groups), "ray": 0, "pulled": 0, "nearest": 0, "maxMove": 0.0}
+    faces = {}
+    if len(groups) > STICK_MAX_GROUPS:
+        info["skipped"] = True
+        groups = []
+    for g in groups:
+        lo = Vector((min(v.co.x for v in g), min(v.co.y for v in g), min(v.co.z for v in g)))
+        hi = Vector((max(v.co.x for v in g), max(v.co.y for v in g), max(v.co.z for v in g)))
+        c = (lo + hi) / 2
+        ext = hi - lo
+        order = sorted(range(3), key=lambda k: ext[k])
+        thin = None
+        if ext[order[0]] < 0.6 * ext[order[1]]:
+            thin = Vector((0.0, 0.0, 0.0))
+            thin[order[0]] = 1.0
+        # cast toward the parent along the axis where the piece sticks out most
+        d = [(c[k] - pc[k]) / max(half[k], 1e-4) for k in range(3)]
+        a = max(range(3), key=lambda k: abs(d[k]))
+        s = 1.0 if d[a] >= 0 else -1.0
+        direction = Vector((0.0, 0.0, 0.0))
+        direction[a] = -s
+        hit = None
+        o = c.copy()
+        o[a] = pc[a] + s * (half[a] + reach)
+        loc, nor, _i, _dist = tree.ray_cast(o, direction, reach * 3)
+        if loc is not None:
+            nor = nor.normalized()
+            # the face the ray met faces back toward where the ray came from
+            hit = (loc, -nor if nor.dot(direction) > 0 else nor)
+            info["ray"] += 1
+        else:
+            # off the parent's outline (or in a notch): the closest point of that same face
+            face = faces.get((a, s))
+            if face is None:
+                face = faces[(a, s)] = face_samples(tree, pc, half, reach, a, s, direction)
+            others = [k for k in range(3) if k != a]
+            best = min(face, key=lambda h: sum((h[0][k] - c[k]) ** 2 for k in others), default=None)
+            if best is not None:
+                hit = best
+                info["pulled"] += 1
+        if hit is None:
+            loc, nor, _i, _dist = tree.find_nearest(c)
+            if loc is None:
+                continue
+            nor = nor.normalized()
+            hit = (loc, -nor if nor.dot(loc - pc) < 0 else nor)
+            info["nearest"] += 1
+        loc, n = hit
+        rot = Matrix.Identity(4)
+        if thin is not None:
+            if thin.dot(n) < 0:
+                thin = -thin
+            rot = thin.rotation_difference(n).to_matrix().to_4x4()
+        spin = Matrix.Translation(c) @ rot @ Matrix.Translation(-c)
+        moved = [spin @ v.co for v in g]
+        proj = [p.dot(n) for p in moved]
+        h = (max(proj) - min(proj)) / 2
+        target = loc + n * h * (0.2 if thin is not None else 0.3)
+        m = Matrix.Translation(target - c) @ spin
+        for v in g:
+            v.co = m @ v.co
+        info["maxMove"] = max(info["maxMove"], (target - c).length)
+    bmesh.ops.transform(bm, matrix=m_child.inverted(), verts=bm.verts)
+    bm.normal_update()
+    info["maxMove"] = round(info["maxMove"], 4)
+    stats["stick"] = info
+
+
 # ---------------------------------------------------------------- make it real
 
 def bm_size(bm):
@@ -952,6 +1142,12 @@ def build_part(part, collection_root=None):
         cut_bm.free()
 
     apply_array(bm, part.get("array"))
+
+    if part.get("stick") and len(bm.verts) > 0:
+        try:
+            stick_to_parent(bm, part, stats)
+        except Exception as exc:  # a failed stick keeps the model's placement
+            stats["errors"].append("stick failed: %s" % exc)
 
     if len(bm.verts) == 0:
         bm.free()

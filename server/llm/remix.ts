@@ -7,6 +7,7 @@ import type { Feature, ObjectManifest, PartManifest, Stroke } from "../../shared
 import { env } from "../env.ts";
 import { buildPart, friendlyError } from "../pipeline.ts";
 import { compileRecipe, newBBoxCache } from "../plan/compile.ts";
+import { withStuckChildren } from "../plan/stick.ts";
 import { round } from "../../shared/geometry.ts";
 import { renderSketch } from "../sketch/raster.ts";
 import { manifest, save, type StoredObject } from "../store.ts";
@@ -39,7 +40,7 @@ A part's depth extent is roughly ±(its drawn height × 0.45) around its z unles
 ${CUSTOM_SHAPES}
 
 Recipe fields: {"id","name","role","strokes":[...],"make":"body|round|flat|puff|fold|tube|disc|ball|box|custom",
-"axis","depth","thickness","z","hinge","mirror":"z|x","on","anchor","color","finish","labels","shapes"}
+"axis","depth","thickness","z","hinge","mirror":"z|x","on","anchor","stick":"surface","color","finish","labels","shapes"}
 
 Reply with JSON only: {"summary":"max 8 words","parts":[...],"remove":[]}`;
 
@@ -157,7 +158,7 @@ async function applyParts(
   }
   obj.structureRev++;
   invalidatePanels(obj.id);
-  for (const id of changed) {
+  for (const id of withStuckChildren(obj.plan.parts, changed)) {
     try {
       const pm = await buildPart(obj, id);
       if (pm) emit({ type: "part", part: pm, params: manifest(obj).params, values: obj.values });
