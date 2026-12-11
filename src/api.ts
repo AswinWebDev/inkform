@@ -94,6 +94,8 @@ export const api = {
       signal,
     ),
   remix: (id: string, instruction: string, partIds: string[]) => streamEvents(`/api/objects/${id}/remix`, { instruction, partIds }),
+  /** rebuild one part the way the real thing is made ("it's a keyboard" is optional) */
+  real: (id: string, partId: string, hint?: string) => streamEvents(`/api/objects/${id}/parts/${encodeURIComponent(partId)}/real`, { hint }),
   addon: (id: string, strokes: [number, number][][]) => streamEvents(`/api/objects/${id}/addon`, { strokes }),
   look: (id: string, style: string, animate: boolean) => postJson<{ manifest: ObjectManifest; snap: Snap }>(`/api/objects/${id}/look`, { style, animate }),
   partEdit: (id: string, partId: string, op: string, from?: string) =>

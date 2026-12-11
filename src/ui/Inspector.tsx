@@ -10,6 +10,7 @@ import {
   dismissHint,
   duplicateObject,
   editPart,
+  makeReal,
   openDraw,
   remix,
   removeObject,
@@ -85,8 +86,23 @@ function stripFence(t: string) {
 function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
   const readOnly = useStore((s) => s.readOnly);
   const [matching, setMatching] = useState(false);
+  const [realOpen, setRealOpen] = useState(false);
+  const [realWhat, setRealWhat] = useState("");
   const gizmo = useStore((s) => s.gizmo);
   const ref = useRef<HTMLDivElement>(null);
+  const realRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!realOpen) return;
+    const close = (e: PointerEvent) => {
+      if (!realRef.current?.contains(e.target as Node)) setRealOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [realOpen]);
+  useEffect(() => {
+    setRealOpen(false);
+    setRealWhat("");
+  }, [partIds[0]]);
   useEffect(() => {
     if (!matching) return;
     const close = (e: PointerEvent) => {
@@ -118,6 +134,45 @@ function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
         {gizmoBtn("translate", "move", "Move", "Drag the arrows to move this part (G)")}
         {gizmoBtn("rotate", "rotr", "Turn", "Drag the rings to turn this part (R)")}
         {gizmoBtn("scale", "grow", "Size", "Drag to resize this part (S)")}
+      </div>
+      <div className="menu-wrap" ref={realRef}>
+        <button
+          type="button"
+          className={`tool ${realOpen ? "on" : ""}`}
+          disabled={busy}
+          onClick={() => setRealOpen(!realOpen)}
+          title={`Not happy with it? Rebuild the ${part.name.toLowerCase()} the way the real thing is made`}
+        >
+          <Icon name="wand" />
+          <span className="label">Real shape</span>
+        </button>
+        {realOpen ? (
+          <form
+            className="menu real-menu"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setRealOpen(false);
+              void makeReal(o.key, id, realWhat);
+            }}
+          >
+            <p className="menu-title">Rebuild like the real thing</p>
+            <p className="real-note">
+              Looks up how a real {(realWhat.trim() || part.name).toLowerCase()} is shaped, sized and placed, then rebuilds it where you drew it. Pieces drawn on it (keys, buttons) are rebuilt with it. ⌘Z undoes it.
+            </p>
+            <input
+              className="real-input"
+              value={realWhat}
+              onChange={(e) => setRealWhat(e.target.value)}
+              placeholder={`It's a… (default: ${part.name.toLowerCase()})`}
+              maxLength={80}
+              aria-label="What this part really is"
+              autoFocus
+            />
+            <button type="submit" className="real-go">
+              <Icon name="wand" /> Make it a real {(realWhat.trim() || part.name).toLowerCase()}
+            </button>
+          </form>
+        ) : null}
       </div>
       <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, part.visible ? "hide" : "show")} title={part.visible ? "Hide this part" : "Show this part"}>
         <Icon name={part.visible ? "eyeoff" : "eye"} />

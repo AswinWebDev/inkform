@@ -587,6 +587,17 @@ export async function remix(key: string, instruction: string, partIds: string[])
   await runEdit(key, instruction, api.remix(o.id, instruction, partIds));
 }
 
+/**
+ * Real shape: rebuild one part the way the real thing is made (a keyboard lying flat with rows
+ * of keys), from a reference of the real object; pieces drawn on it are folded in. Undoable.
+ */
+export async function makeReal(key: string, partId: string, hint?: string) {
+  const o = getObject(key);
+  if (!o?.id || o.remixing) return;
+  const name = (hint?.trim() || o.parts.find((p) => p.id === partId)?.name || "part").toLowerCase();
+  await runEdit(key, `Looking at real ${name}s…`, api.real(o.id, partId, hint?.trim() || undefined), partId);
+}
+
 /** Draw on it: new lines (in the object's drawing coordinates) become new parts. */
 export async function addDrawing(key: string, strokes: [number, number][][]) {
   const o = getObject(key);
@@ -594,13 +605,15 @@ export async function addDrawing(key: string, strokes: [number, number][][]) {
   await runEdit(key, "Adding what you drew", api.addon(o.id, strokes));
 }
 
-async function runEdit(key: string, label: string, stream: AsyncGenerator<GenerateEvent>) {
+async function runEdit(key: string, label: string, stream: AsyncGenerator<GenerateEvent>, keepSelected?: string) {
   const o = getObject(key);
   if (!o) return;
   patch(key, () => ({ remixing: label }));
   try {
     for await (const e of stream) {
-      if (e.type === "remove") {
+      if (e.type === "status") {
+        if (e.message) patch(key, () => ({ remixing: `${e.message}…` }));
+      } else if (e.type === "remove") {
         patch(key, (cur) => ({ parts: cur.parts.filter((p) => !e.ids.includes(p.id)), structure: cur.structure + 1 }));
         set((s) => (s.selection?.key === key ? { selection: { key, partIds: s.selection.partIds.filter((id) => !e.ids.includes(id)) } } : {}));
       } else if (e.type === "part") {
@@ -614,7 +627,8 @@ async function runEdit(key: string, label: string, stream: AsyncGenerator<Genera
         applyManifest(key, e.manifest);
         toast(e.summary, "success");
         const added = e.manifest.parts.filter((p) => !o.parts.some((q) => q.id === p.id));
-        if (added[0]) select(key, [added[0].id]);
+        if (keepSelected && e.manifest.parts.some((p) => p.id === keepSelected)) select(key, [keepSelected]);
+        else if (added[0]) select(key, [added[0].id]);
       } else if (e.type === "snap") {
         record({ t: "structure", key, from: e.from, to: e.to });
       } else if (e.type === "error") {

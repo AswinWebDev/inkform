@@ -6,6 +6,7 @@ import { blender, shutdownBlender } from "./blender/pool.ts";
 import { env, ROOT } from "./env.ts";
 import { prewarmPanels, streamPanel } from "./llm/panel.ts";
 import { addDrawn, remix } from "./llm/remix.ts";
+import { makeReal } from "./llm/real.ts";
 import { editPart, PART_OPS, revert, snapshot, type PartOp } from "./edit.ts";
 import { exportObject, friendlyError, generate, setMaterial, setParams, setStyle, type JobEvent } from "./pipeline.ts";
 import { STYLES, type Style } from "../shared/look.ts";
@@ -202,6 +203,26 @@ app.post("/api/objects/:id/parts/:pid", async (req, res) => {
     console.warn("[part edit]", msg);
     res.status(400).json({ error: /^[A-Z]/.test(msg) && msg.length < 120 ? msg : friendlyError(err) });
   }
+});
+
+/** Real: rebuild one part the way the real thing is made (a keyboard lying flat, keys in rows on top). */
+app.post("/api/objects/:id/parts/:pid/real", async (req, res) => {
+  const obj = getObject(req.params.id);
+  if (!obj || obj.status !== "ready") return void res.status(404).json({ error: "Not found" });
+  if (!obj.plan.parts.some((p) => p.id === req.params.pid)) return void res.status(404).json({ error: "That part isn't on this object anymore." });
+  if (!allowGeneration(req)) return void res.status(429).json({ error: "You've made a lot of changes this hour. Try again a bit later." });
+  const hint = typeof req.body?.hint === "string" ? req.body.hint.trim().slice(0, 80) : "";
+  const out = ndjson(res);
+  const from = snapshot(obj);
+  try {
+    await makeReal(obj, req.params.pid, hint || undefined, (e) => out.send(e));
+    out.send({ type: "snap", from, to: snapshot(obj) });
+  } catch (err) {
+    const msg = (err as Error).message;
+    console.error("[real]", err);
+    out.send({ type: "error", message: /^[A-Z]/.test(msg) && msg.length < 120 ? msg : friendlyError(err) });
+  }
+  out.end();
 });
 
 /** Undo / redo of a structural edit: restore a snapshot. */

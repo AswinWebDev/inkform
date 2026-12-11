@@ -156,6 +156,11 @@ RULES
     there: build them where they were drawn, flat in the drawing plane unless they clearly point at you.
   - Trees and bushes: the crown is a "puff" about as deep as it is wide ("depth" close to its width) or a
     "round"; the trunk is a "tube" (two parallel lines = one trunk) that reaches into the crown.
+  - Things that lie flat on a desk, table or floor (keyboards, books, laptops' bases, phones, trays, rugs, mats)
+    look like a thin band in a front or side view: build them lying down, a "box" as deep as the real thing
+    ("depth": a keyboard is about 0.3 x its width deep, a book about 0.7 x). Drawn below the thing they sit in
+    front of (a keyboard below a monitor), they lie in front of it: "z" > 0, past its front. Keys or buttons
+    drawn on them are small parts on their TOP, with "on" set to them.
 - Choose pleasing stylised colours that suit the object (the drawing is plain ink).
 - "features": 2 to 5 distinctive things this person deliberately drew, each linked to its part ids.
   Short phrases about the object (never about strokes or lines), like "Extra-long nose", "Two tail fins",

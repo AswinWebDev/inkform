@@ -82,7 +82,16 @@ shows exactly what you drew.
 
 Tap a part and its toolbar acts on that part: hide, duplicate, mirror to the other side, **Match** (copy the
 shape of another part, e.g. straighten a wobbly leg by copying a straight one) and delete. `⌫` deletes the
-selected part. Every structural edit (part edits, remix, Draw on it, looks) is undoable: the server keeps
+selected part.
+
+**Real shape** is for a part that came out wrong (a keyboard built as a standing wall with keys stuck on its
+face). The model first recalls a reference for the real thing (its real size, whether it lies flat or stands,
+where it sits, what it is made of: "a keyboard is about 44 × 3 × 14 cm and lies flat on the desk in front of the
+monitor, with five or six rows of keys"), then describes it as a few pieces (box, cylinder, ball, cone, ring,
+with grids for keys and buttons) in fractions of the part's own box. The server places that box where you drew
+the part (your width, real proportions, on the same ground, in front of the monitor) and builds it from fixed
+primitives (`server/llm/real.ts`, `server/plan/real.ts`); pieces drawn on it (the keys) are folded in and keep
+their colours. You can say what it really is ("It's a… mechanical keyboard"). One undoable step. Every structural edit (part edits, remix, Draw on it, looks) is undoable: the server keeps
 snapshots per object (`server/edit.ts`) and `⌘Z` restores them. A failed Redraw brings the previous version
 back. Generated panels are repaired before use (`server/llm/panel-repair.ts`): unbalanced brackets are closed,
 buttons without an action are dropped and jump-to-part buttons are always labelled "Edit <part>".

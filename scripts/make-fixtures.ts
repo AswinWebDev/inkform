@@ -316,6 +316,14 @@ const fixtures: Record<string, P[][]> = {
     poly([[350, 320], [380, 252], [498, 252], [498, 320]], 1.4),
     poly([[530, 320], [530, 252], [630, 252], [690, 320]], 1.4),
   ],
+  // Front view: a computer monitor on a stand with a keyboard drawn below it and a row of keys.
+  computer: [
+    poly([[330, 80], [670, 80], [670, 360], [330, 360]], 1.6),
+    poly([[365, 110], [635, 110], [635, 330], [365, 330]], 1.2),
+    poly([[475, 360], [525, 360], [560, 425], [440, 425]], 1.2),
+    poly([[230, 470], [770, 470], [770, 530], [230, 530]], 1.6),
+    ...Array.from({ length: 10 }, (_, i) => poly([[272 + i * 47, 484], [302 + i * 47, 484], [302 + i * 47, 514], [272 + i * 47, 514]], 0.6, 2)),
+  ],
 };
 
 const outDir = path.join(ROOT, "fixtures", "sketches");
