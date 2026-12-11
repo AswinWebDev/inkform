@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { Ambiguity, Finish, ObjectManifest, PartManifest, Stroke } from "../../shared/plan.ts";
 import { expandLinked, paramLinks } from "../../shared/links.ts";
-import type { ObjectLook, Style } from "../../shared/look.ts";
+import type { MotionChoice, ObjectLook, ObjectMotion, PartMotion, Style } from "../../shared/look.ts";
 import { api, type GenerateEvent, type ParamInfo } from "../api.ts";
 
 export type Stage = "reading" | "thinking" | "building" | "ready" | "failed";
@@ -52,6 +52,8 @@ export interface SceneObject {
   animate?: boolean;
   /** a look change is being built */
   styling?: Style;
+  /** the person's own motion choices (anything missing follows the AI's pick) */
+  motion?: MotionChoice;
 }
 
 export interface Selection {
@@ -100,6 +102,8 @@ interface State {
   railCollapsed: boolean;
   /** the "Tap any part" hint was dismissed or has done its job */
   hintDismissed: boolean;
+  /** move / rotate / scale handle on the selected part */
+  gizmo: "translate" | "rotate" | "scale" | null;
 }
 
 const UI_KEY = "inkform.ui.v1";
@@ -129,6 +133,7 @@ export const useStore = create<State>(() => ({
   dragging: false,
   focusRequest: null,
   uiHidden: false,
+  gizmo: null,
   ...loadUi(),
 }));
 
@@ -328,11 +333,27 @@ export function chooseInterpretation(key: string, option: { label: string; descr
 // ------------------------------------------------------------------ selection
 
 export function select(key: string, partIds: string[]) {
-  set({ selection: { key, partIds } });
+  set((s) => ({ selection: { key, partIds }, gizmo: partIds.length === 1 ? s.gizmo : null }));
   if (partIds.length) dismissHint();
 }
+/** Shows the move / rotate / scale handle on a part (its hidden controls are added on first use). */
+export async function setGizmo(key: string, partId: string, mode: State["gizmo"]) {
+  const o = getObject(key);
+  if (!o?.id) return;
+  if (mode && !o.params.some((p) => p.id === `${partId}__ux`)) {
+    try {
+      const res = await api.partEdit(o.id, partId, "gizmo");
+      applyManifest(key, res.manifest);
+    } catch (err) {
+      toast((err as Error).message, "error");
+      return;
+    }
+  }
+  set({ gizmo: mode });
+}
+
 export function clearSelection() {
-  set({ selection: null });
+  set({ selection: null, gizmo: null });
 }
 export function requestFocus(key: string, smooth = true) {
   set((s) => ({ focusRequest: { key, n: (s.focusRequest?.n ?? 0) + 1, smooth } }));
@@ -696,6 +717,41 @@ export async function setAnimate(key: string, on: boolean) {
     }
   }
   patch(key, () => ({ animate: on }));
+  persist();
+}
+
+/** Picks the whole object's motion ("auto" = the AI's choice) and starts playing. */
+export async function setObjectMotion(key: string, kind: ObjectMotion | "auto") {
+  const o = getObject(key);
+  if (!o) return;
+  patch(key, (cur) => {
+    const motion: MotionChoice = { ...(cur.motion ?? {}) };
+    if (kind === "auto") delete motion.object;
+    else motion.object = kind;
+    return { motion };
+  });
+  if (kind === "auto" && !o.look) await setAnimate(key, true);
+  else patch(key, () => ({ animate: true }));
+  persist();
+}
+
+/** Picks one part's motion ("auto" = the AI's choice). */
+export async function setPartMotion(key: string, partId: string, change: Partial<PartMotion> | "auto") {
+  const o = getObject(key);
+  if (!o) return;
+  patch(key, (cur) => {
+    const parts = { ...(cur.motion?.parts ?? {}) };
+    if (change === "auto") delete parts[partId];
+    else parts[partId] = { ...(parts[partId] ?? {}), ...change };
+    return { motion: { ...(cur.motion ?? {}), parts } };
+  });
+  if (change === "auto" && !o.look) await setAnimate(key, true);
+  else patch(key, () => ({ animate: true }));
+  persist();
+}
+
+export function setMotionSpeed(key: string, speed: number) {
+  patch(key, (cur) => ({ motion: { ...(cur.motion ?? {}), speed: Math.min(Math.max(speed, 0.25), 3) } }));
   persist();
 }
 

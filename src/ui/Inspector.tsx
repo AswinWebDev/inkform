@@ -2,7 +2,7 @@ import { Renderer } from "@openuidev/react-lang";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { familyName } from "../../shared/links.ts";
 import { api } from "../api.ts";
-import { STYLES, STYLE_LABELS } from "../../shared/look.ts";
+import { effectivePartMotion, MOTIONS, OBJECT_MOTION_LABELS, OBJECT_MOTIONS, PART_MOTION_LABELS, STYLES, STYLE_LABELS } from "../../shared/look.ts";
 import { library, PanelTarget } from "../openui/components.tsx";
 import {
   applyPreset,
@@ -17,6 +17,10 @@ import {
   scaleObject,
   select,
   setAnimate,
+  setMotionSpeed,
+  setObjectMotion,
+  setGizmo,
+  setPartMotion,
   setStyle,
   toast,
   useStore,
@@ -81,6 +85,7 @@ function stripFence(t: string) {
 function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
   const readOnly = useStore((s) => s.readOnly);
   const [matching, setMatching] = useState(false);
+  const gizmo = useStore((s) => s.gizmo);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!matching) return;
@@ -96,6 +101,12 @@ function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
   if (!part) return null;
   const busy = !!o.remixing;
   const fam = familyName(part.name);
+  const gizmoBtn = (mode: "translate" | "rotate" | "scale", icon: string, label: string, title: string) => (
+    <button type="button" className={`tool ${gizmo === mode ? "on" : ""}`} disabled={busy} onClick={() => void setGizmo(o.key, id, gizmo === mode ? null : mode)} title={title} aria-pressed={gizmo === mode}>
+      <Icon name={icon} />
+      <span className="label">{label}</span>
+    </button>
+  );
   // parts to copy a shape from: same kind first (the other legs), then the rest
   const sources = o.parts
     .filter((p) => p.id !== id)
@@ -103,6 +114,11 @@ function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
     .slice(0, 10);
   return (
     <div className="obj-tools part-tools" role="toolbar" aria-label="Part tools">
+      <div className="gizmo-modes">
+        {gizmoBtn("translate", "move", "Move", "Drag the arrows to move this part (G)")}
+        {gizmoBtn("rotate", "rotr", "Turn", "Drag the rings to turn this part (R)")}
+        {gizmoBtn("scale", "grow", "Size", "Drag to resize this part (S)")}
+      </div>
       <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, part.visible ? "hide" : "show")} title={part.visible ? "Hide this part" : "Show this part"}>
         <Icon name={part.visible ? "eyeoff" : "eye"} />
       </button>
@@ -225,6 +241,108 @@ function LookBar({ o }: { o: SceneObject }) {
   );
 }
 
+/** Every part of the object: tap to select, hide or delete. */
+function PartsList({ o }: { o: SceneObject }) {
+  const readOnly = useStore((s) => s.readOnly);
+  const [open, setOpen] = useState(false);
+  if (readOnly) return null;
+  const busy = !!o.remixing;
+  return (
+    <div className={`parts-list${open ? " open" : ""}`}>
+      <button type="button" className="parts-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Icon name={open ? "chevd" : "chevr"} size={14} /> Parts <span className="parts-count">{o.parts.length}</span>
+      </button>
+      {open ? (
+        <ul>
+          {o.parts.map((p) => (
+            <li key={p.id} className={p.visible ? "" : "hidden"}>
+              <span className="parts-dot" style={{ background: p.color }} />
+              <button type="button" className="parts-name" onClick={() => select(o.key, [p.id])} title={`Edit ${p.name.toLowerCase()}`}>
+                {p.name}
+              </button>
+              <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, p.id, p.visible ? "hide" : "show")} title={p.visible ? "Hide" : "Show"} aria-label={p.visible ? `Hide ${p.name}` : `Show ${p.name}`}>
+                <Icon name={p.visible ? "eye" : "eyeoff"} size={15} />
+              </button>
+              <button type="button" className="tool danger" disabled={busy || o.parts.length <= 1} onClick={() => void editPart(o.key, p.id, "delete")} title="Delete" aria-label={`Delete ${p.name}`}>
+                <Icon name="trash" size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** How the whole object moves: the AI's pick (Auto) or the person's. */
+function ObjectMotionBar({ o }: { o: SceneObject }) {
+  const readOnly = useStore((s) => s.readOnly);
+  if (readOnly) return null;
+  const chosen = o.motion?.object;
+  const auto = o.look?.motion;
+  const speed = o.motion?.speed ?? 1;
+  return (
+    <div className="motion-bar">
+      <span className="motion-label">Motion</span>
+      <div className="motion-chips" role="radiogroup" aria-label="How the object moves">
+        <button type="button" role="radio" aria-checked={!chosen} className={!chosen ? "on" : ""} onClick={() => void setObjectMotion(o.key, "auto")} title="Let the AI pick">
+          Auto{!chosen && auto ? ` · ${OBJECT_MOTION_LABELS[auto]}` : ""}
+        </button>
+        {OBJECT_MOTIONS.map((m) => (
+          <button key={m} type="button" role="radio" aria-checked={chosen === m} className={chosen === m ? "on" : ""} onClick={() => void setObjectMotion(o.key, m)}>
+            {OBJECT_MOTION_LABELS[m]}
+          </button>
+        ))}
+      </div>
+      <label className="motion-speed" title="Speed">
+        <span>Speed</span>
+        <input type="range" min={0.25} max={3} step={0.05} value={speed} onChange={(e) => setMotionSpeed(o.key, Number(e.target.value))} aria-label="Animation speed" />
+        <span className="motion-value">{speed.toFixed(1)}×</span>
+      </label>
+    </div>
+  );
+}
+
+/** How one part moves: spin, sway, flap… around which axis. */
+function PartMotionBar({ o, partId }: { o: SceneObject; partId: string }) {
+  const readOnly = useStore((s) => s.readOnly);
+  if (readOnly) return null;
+  const choice = o.motion?.parts?.[partId];
+  const m = effectivePartMotion(o.look?.parts[partId], o.motion, partId);
+  const chosenKind = choice?.kind;
+  const hasAxis = ["spin", "sway", "flap", "wag"].includes(m.kind);
+  return (
+    <div className="motion-bar">
+      <span className="motion-label">Motion</span>
+      <div className="motion-chips" role="radiogroup" aria-label="How this part moves">
+        <button type="button" role="radio" aria-checked={!chosenKind} className={!chosenKind ? "on" : ""} onClick={() => void setPartMotion(o.key, partId, "auto")} title="Let the AI pick">
+          Auto{!chosenKind && o.look ? ` · ${PART_MOTION_LABELS[m.kind]}` : ""}
+        </button>
+        {MOTIONS.map((k) => (
+          <button key={k} type="button" role="radio" aria-checked={chosenKind === k} className={chosenKind === k ? "on" : ""} onClick={() => void setPartMotion(o.key, partId, { kind: k })}>
+            {PART_MOTION_LABELS[k]}
+          </button>
+        ))}
+      </div>
+      {hasAxis ? (
+        <div className="motion-axis" role="radiogroup" aria-label="Axis">
+          <span>Axis</span>
+          {(["x", "y", "z"] as const).map((a) => (
+            <button key={a} type="button" role="radio" aria-checked={m.axis === a} className={m.axis === a ? "on" : ""} onClick={() => void setPartMotion(o.key, partId, { axis: a, kind: m.kind })} title={a === "x" ? "Left–right axis" : a === "y" ? "Up–down axis" : "Front–back axis"}>
+              {a.toUpperCase()}
+            </button>
+          ))}
+          {!o.animate ? (
+            <button type="button" className="motion-play" onClick={() => void setAnimate(o.key, true)}>
+              <Icon name="play" size={12} /> Play
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Always there, whatever the generated panel offers: type an add-on or draw it on. */
 function AddBar({ o, partIds, names }: { o: SceneObject; partIds: string[]; names: string[] }) {
   const readOnly = useStore((s) => s.readOnly);
@@ -314,6 +432,8 @@ export function Inspector() {
       </nav>
       {partIds.length ? <PartTools o={o} partIds={partIds} /> : <ObjectTools o={o} />}
       {partIds.length ? null : <LookBar o={o} />}
+      {partIds.length ? <PartMotionBar o={o} partId={partIds[0]!} /> : <ObjectMotionBar o={o} />}
+      {partIds.length ? null : <PartsList o={o} />}
       {remixing ? (
         <div className="remix-banner">
           <Spinner /> <span>{remixing}</span>

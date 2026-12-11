@@ -11,14 +11,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { Part } from "../shared/plan.ts";
+import type { Num, Param, Part, Vec3 } from "../shared/plan.ts";
 import type { Recipe } from "../shared/recipe.ts";
 import { invalidatePanels } from "./llm/panel.ts";
 import { buildPart, enqueue } from "./pipeline.ts";
 import { compileRecipe, newBBoxCache } from "./plan/compile.ts";
 import { manifest, objectDir, save, type StoredObject } from "./store.ts";
 
-export const PART_OPS = ["delete", "hide", "show", "duplicate", "mirror", "match"] as const;
+export const PART_OPS = ["delete", "hide", "show", "duplicate", "mirror", "match", "gizmo"] as const;
 export type PartOp = (typeof PART_OPS)[number];
 
 const SNAP_RE = /^h[a-z0-9]{6,24}$/;
@@ -121,6 +121,43 @@ function compileInto(obj: StoredObject, recipe: Recipe, replaceId?: string, extr
   return part.id;
 }
 
+/** Hidden per-part controls the move / rotate / scale gizmo drives (not shown in panels). */
+export const GIZMO_KEYS = ["ux", "uy", "uz", "urx", "ury", "urz", "us"] as const;
+
+function gizmoParams(part: Part): Param[] {
+  const P = (k: string) => `${part.id}__${k}`;
+  const mk = (k: string, label: string, kind: Param["kind"], value: number, min: number, max: number): Param => ({
+    id: P(k), label, kind, value, min, max, step: kind === "angle" ? 1 : 0.005, unit: kind === "angle" ? "°" : "", affects: [part.id], description: `${label} (${part.name})`,
+  });
+  return [
+    mk("ux", "Move X", "length", 0, -4, 4),
+    mk("uy", "Move Y", "length", 0, -4, 4),
+    mk("uz", "Move Z", "length", 0, -4, 4),
+    mk("urx", "Turn X", "angle", 0, -180, 180),
+    mk("ury", "Turn Y", "angle", 0, -180, 180),
+    mk("urz", "Turn Z", "angle", 0, -180, 180),
+    mk("us", "Scale", "factor", 1, 0.15, 5),
+  ];
+}
+
+/** Lets the gizmo move, turn and scale a part: adds its hidden controls and wires them into its transform. */
+function enableGizmo(obj: StoredObject, part: Part): boolean {
+  if (obj.plan.params.some((p) => p.id === `${part.id}__ux`)) return false;
+  const P = (k: string) => `${part.id}__${k}`;
+  const wrap = (v: Num | undefined, fallback: number, k: string, op: "+" | "*"): Num => (v === undefined ? (op === "+" ? P(k) : `${fallback} * ${P(k)}`) : `(${v}) ${op} ${P(k)}`);
+  const mv = part.move ?? [0, 0, 0];
+  const rt = part.rotate;
+  const sc = part.scale;
+  part.move = [wrap(mv[0], 0, "ux", "+"), wrap(mv[1], 0, "uy", "+"), wrap(mv[2], 0, "uz", "+")] as Vec3;
+  part.rotate = [wrap(rt?.[0], 0, "urx", "+"), wrap(rt?.[1], 0, "ury", "+"), wrap(rt?.[2], 0, "urz", "+")] as Vec3;
+  part.scale = [wrap(sc?.[0], 1, "us", "*"), wrap(sc?.[1], 1, "us", "*"), wrap(sc?.[2], 1, "us", "*")] as Vec3;
+  for (const p of gizmoParams(part)) {
+    obj.plan.params.push(p);
+    obj.values[p.id] = p.value;
+  }
+  return true;
+}
+
 export interface EditResult {
   manifest: ReturnType<typeof manifest>;
   snap: { from: string; to: string };
@@ -177,6 +214,10 @@ export async function editPart(obj: StoredObject, partId: string, op: PartOp, fr
         const next: Recipe = { ...recipe, mirror: recipe.mirror ? null : axis };
         compileInto(obj, next, partId);
         rebuild.push(partId);
+        break;
+      }
+      case "gizmo": {
+        enableGizmo(obj, part);
         break;
       }
       case "match": {

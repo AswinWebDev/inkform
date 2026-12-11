@@ -3,7 +3,7 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { normalizeStrokes } from "../../shared/geometry.ts";
-import { objectMotionAt } from "../../shared/look.ts";
+import { effectiveObjectMotion, effectivePartMotion, objectMotionAt } from "../../shared/look.ts";
 import { computeTransforms } from "../../shared/transform.ts";
 import {
   commitTransform,
@@ -17,6 +17,7 @@ import {
   type SceneObject,
   type Transform3,
 } from "../state/store.ts";
+import { PartGizmo } from "./PartGizmo.tsx";
 import { PartNode } from "./PartNode.tsx";
 import { isRestoring, objectGroups } from "./registry.ts";
 
@@ -30,6 +31,11 @@ function partIdOf(o: THREE.Object3D | null): string | null {
     cur = cur.parent;
   }
   return null;
+}
+
+function onGizmo(o: THREE.Object3D | null): boolean {
+  for (let cur = o; cur; cur = cur.parent) if (cur.type.startsWith("TransformControls") || (cur as { isTransformControlsRoot?: boolean }).isTransformControlsRoot) return true;
+  return false;
 }
 
 /** The person's ink, floating in 3D exactly where the parts are built from it. */
@@ -83,6 +89,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
   /** whole-object motion sits between placement and parts, so settling ignores it */
   const motion = useRef<THREE.Group>(null);
   const readOnly = useStore((s) => s.readOnly);
+  // the part with a move / rotate / scale handle, if it belongs to this object
+  const gizmoPart = useStore((s) => (s.gizmo && s.selection?.key === object.key && s.selection.partIds.length === 1 && !s.readOnly ? s.selection.partIds[0]! : null));
   const target = useRef(new THREE.Vector3());
   const centered = useRef(false);
   const [loadTick, setLoadTick] = useState(0);
@@ -167,7 +175,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
   // whole-object motion (a plane in flight, a boat bobbing, a bunny hopping), eased in and out
   const motionSize = useRef(1);
   const blend = useRef(0);
-  const kind = object.animate ? (object.look?.motion ?? "none") : "none";
+  const kind = object.animate ? effectiveObjectMotion(object.look, object.motion) : "none";
+  const speed = object.motion?.speed ?? 1;
   useEffect(() => {
     const o = oriented.current;
     if (!o) return;
@@ -178,9 +187,16 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
     });
     if (!box.isEmpty()) motionSize.current = Math.max(box.getSize(new THREE.Vector3()).y, 0.3);
   }, [loadTick, kind]);
+  const turnStart = useRef(0);
   useFrame(({ clock }, dt) => {
     const g = motion.current;
     if (!g) return;
+    // a turntable starts from where the object faces now, and stops where it is
+    if (kind === "turntable" && turnStart.current === 0) turnStart.current = clock.elapsedTime || 1e-3;
+    if (kind !== "turntable" && turnStart.current !== 0) {
+      turnStart.current = 0;
+      g.rotation.y = 0;
+    }
     blend.current += ((kind === "none" ? 0 : 1) - blend.current) * Math.min(dt * 2.5, 1);
     if (blend.current < 0.001 && kind === "none") {
       if (g.position.y !== 0 || g.rotation.x !== 0) {
@@ -190,10 +206,10 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
       }
       return;
     }
-    const m = objectMotionAt(kind === "none" ? "none" : kind, clock.elapsedTime, motionSize.current);
+    const m = objectMotionAt(kind, kind === "turntable" ? clock.elapsedTime - turnStart.current : clock.elapsedTime, motionSize.current, speed);
     const b = blend.current;
     g.position.y = m.y * b;
-    g.rotation.set(m.roll * b, m.yaw * b, m.pitch * b);
+    g.rotation.set(m.roll * b, kind === "turntable" ? m.yaw : m.yaw * b, m.pitch * b);
     const sq = 1 + (m.squash - 1) * b;
     g.scale.set(1 + (1 - sq) * 0.5, sq, 1 + (1 - sq) * 0.5);
   });
@@ -220,6 +236,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
 
   const onPointerDown = (e: ThreeEvent<PointerEvent>) => {
     if (object.status !== "ready" && object.parts.length === 0) return;
+    // the move / rotate / scale handle handles its own pointer
+    if (onGizmo(e.object)) return;
     e.stopPropagation();
     const partId = partIdOf(e.object);
     const hit = new THREE.Vector3();
@@ -275,6 +293,7 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerOver={(e) => {
+        if (onGizmo(e.object)) return;
         e.stopPropagation();
         const pid = partIdOf(e.object);
         if (pid) setHover({ key: object.key, partId: pid });
@@ -296,6 +315,7 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
               transform={transforms.get(p.id)}
               style={object.style}
               look={object.look?.parts[p.id]}
+              motion={effectivePartMotion(object.look?.parts[p.id], object.motion, p.id)}
               animate={object.animate}
               onLoaded={() => {
                 loaded.current.add(p.id);
@@ -304,6 +324,7 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
             />
           ))}
           <GhostSketch object={object} show={showSketch || object.status === "generating" || object.status === "failed"} />
+          {gizmoPart && transforms.get(gizmoPart) ? <PartGizmo objKey={object.key} partId={gizmoPart} transform={transforms.get(gizmoPart)!} /> : null}
         </group>
         </group>
       </group>

@@ -1,7 +1,7 @@
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { partMotionAt, type PartLook, type Style } from "../../shared/look.ts";
+import { partMotionAt, type PartLook, type PartMotion, type Style } from "../../shared/look.ts";
 import type { PartManifest } from "../../shared/plan.ts";
 import type { PartTransform } from "../../shared/transform.ts";
 import { useLatestGLTF } from "./assets.ts";
@@ -26,11 +26,11 @@ const tmpQ = new THREE.Quaternion();
 const tmpV = new THREE.Vector3();
 
 /** Composes a node's base transform with its motion at time t (also used by the GLB exporter). */
-export function animatedMatrix(t: PartTransform, look: PartLook, time: number, phase: number, centre: THREE.Vector3, size: number, out: THREE.Matrix4) {
+export function animatedMatrix(t: PartTransform, motion: PartMotion, time: number, phase: number, centre: THREE.Vector3, size: number, out: THREE.Matrix4) {
   applyNodeTransform(tmpObj, t);
   tmpObj.updateMatrix();
   out.copy(tmpObj.matrix);
-  const m = partMotionAt(look.motion, time, phase);
+  const m = partMotionAt(motion, time, phase);
   if (m.angle) {
     tmpR.makeRotationFromQuaternion(tmpQ.setFromAxisAngle(AXES[m.axis], m.angle));
     if (m.aboutCentre) out.multiply(tmpM.makeTranslation(centre.x, centre.y, centre.z)).multiply(tmpR).multiply(tmpM.makeTranslation(-centre.x, -centre.y, -centre.z));
@@ -53,6 +53,7 @@ export function PartNode({
   onLoaded,
   style,
   look,
+  motion,
   animate,
 }: {
   objKey: string;
@@ -61,6 +62,7 @@ export function PartNode({
   onLoaded?: () => void;
   style?: Style;
   look?: PartLook;
+  motion?: PartMotion;
   animate?: boolean;
 }) {
   const { scene, loadedUrl } = useLatestGLTF(part.glb);
@@ -110,7 +112,7 @@ export function PartNode({
     });
   }, [scene, material]);
 
-  const moving = !!(animate && look && look.motion.kind !== "none");
+  const moving = !!(animate && motion && motion.kind !== "none");
   useEffect(() => {
     if (!transform) return;
     for (const n of nodes) applyNodeTransform(n, transform);
@@ -134,8 +136,8 @@ export function PartNode({
   const phase = phaseOf(part.id);
   const mat = useRef(new THREE.Matrix4());
   useFrame(({ clock }) => {
-    if (!moving || !transform || !look) return;
-    animatedMatrix(transform, look, clock.elapsedTime, phase, frame.centre, frame.size, mat.current);
+    if (!moving || !transform || !motion) return;
+    animatedMatrix(transform, motion, clock.elapsedTime, phase, frame.centre, frame.size, mat.current);
     for (const n of nodes) mat.current.decompose(n.position, n.quaternion, n.scale);
   });
 

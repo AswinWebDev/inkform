@@ -56,6 +56,7 @@ export function capabilities(obj: StoredObject, partIds: string[]): Capabilities
     .filter((p) => {
       const affects = usage.affects.get(p.id);
       if (!affects) return false;
+      if (/__u(x|y|z|rx|ry|rz|s)$/.test(p.id)) return false; // the move / rotate / scale gizmo's own controls
       if (whole) return true;
       // controls that belong to the selected parts (a parent's controls move its children too,
       // but they are offered on the parent)

@@ -72,6 +72,15 @@ snapshots per object (`server/edit.ts`) and `⌘Z` restores them. A failed Redra
 back. Generated panels are repaired before use (`server/llm/panel-repair.ts`): unbalanced brackets are closed,
 buttons without an action are dropped and jump-to-part buttons are always labelled "Edit <part>".
 
+## Move, turn, size and animate
+
+Select a part and press **Move / Turn / Size** (or `G` / `R` / `S`) for a handle on the part; drags preview
+instantly, attached parts follow, and each drag is one undo step (`src/viewport/PartGizmo.tsx`). The object
+view lists every part (select, hide, delete). **Motion** lets you choose how things move instead of the AI:
+the whole object (Turntable, Fly, Float, Hop, Swim, Drive, Breathe) with a speed, and each part (Spin, Sway,
+Flap, Wag, Bob, Pulse) around X, Y or Z. Exported GLB files carry the animation, sampled from the same
+motion functions the viewer plays.
+
 ## Export and clean view
 
 **Export** downloads the selected object or the whole scene as GLB, USDZ (iPhone AR), OBJ or STL, written
@@ -159,7 +168,7 @@ scripts/        Smoke tests, evaluation, fixture generator
 - One drawing is one view; depth is inferred. Front views of things that point at you (a snowman's nose)
   are sometimes built sideways.
 - Remix ("Add a wingtip tank") writes new geometry from coordinates, so placement can be approximate.
-- Animations play in the browser; exported files are static for now.
+- Animations are exported in GLB only (USDZ, OBJ and STL are static).
 
 ## Credits
 

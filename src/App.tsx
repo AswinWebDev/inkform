@@ -12,6 +12,7 @@ import {
   removeObject,
   requestFocus,
   restoreLocal,
+  setGizmo,
   setUiHidden,
   shareScene,
   toast,
@@ -204,8 +205,14 @@ export function App() {
         e.preventDefault();
         redo();
       } else if (e.key === "Escape") {
-        clearSelection();
-        closeDraw();
+        if (s.gizmo) useStore.setState({ gizmo: null });
+        else {
+          clearSelection();
+          closeDraw();
+        }
+      } else if (!mod && ["g", "r", "s"].includes(e.key.toLowerCase()) && s.selection?.partIds.length === 1 && !s.readOnly) {
+        const mode = e.key.toLowerCase() === "g" ? "translate" : e.key.toLowerCase() === "r" ? "rotate" : "scale";
+        void setGizmo(s.selection.key, s.selection.partIds[0]!, s.gizmo === mode ? null : mode);
       } else if ((e.key === "Delete" || e.key === "Backspace") && s.selection && !s.readOnly) {
         // the selected part goes; the whole object only when the object itself is selected
         if (s.selection.partIds.length) void editPart(s.selection.key, s.selection.partIds[0]!, "delete");
@@ -215,7 +222,8 @@ export function App() {
       } else if (e.key.toLowerCase() === "h" && !mod) {
         setUiHidden(!s.uiHidden);
       } else if (e.key.toLowerCase() === "d" && !mod && s.selection && !s.readOnly) {
-        void duplicateObject(s.selection.key);
+        if (s.selection.partIds.length) void editPart(s.selection.key, s.selection.partIds[0]!, "duplicate");
+        else void duplicateObject(s.selection.key);
       }
     };
     window.addEventListener("keydown", onKey);

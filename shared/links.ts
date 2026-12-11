@@ -56,6 +56,8 @@ export function paramLinks(parts: PartLike[], paramIds: Iterable<string>): Map<s
       for (const id of ids) {
         if (!id.startsWith(`${pid}__`)) continue;
         const key = id.slice(pid.length + 2);
+        // where a part sits is its own; only its shape controls are shared
+        if (/^u(x|y|z|rx|ry|rz|s)$/.test(key)) continue;
         if (!byKey.has(key)) byKey.set(key, []);
         byKey.get(key)!.push(id);
       }

@@ -32,8 +32,48 @@ export type RealMaterial = (typeof REAL_MATERIALS)[number];
 export const MOTIONS = ["none", "spin", "sway", "flap", "wag", "bob", "pulse"] as const;
 export type MotionKind = (typeof MOTIONS)[number];
 
-export const OBJECT_MOTIONS = ["none", "fly", "float", "hop", "swim", "drive", "breathe"] as const;
+export const OBJECT_MOTIONS = ["none", "turntable", "fly", "float", "hop", "swim", "drive", "breathe"] as const;
 export type ObjectMotion = (typeof OBJECT_MOTIONS)[number];
+
+export const OBJECT_MOTION_LABELS: Record<ObjectMotion, string> = {
+  none: "Still",
+  turntable: "Turntable",
+  fly: "Fly",
+  float: "Float",
+  hop: "Hop",
+  swim: "Swim",
+  drive: "Drive",
+  breathe: "Breathe",
+};
+
+export const PART_MOTION_LABELS: Record<MotionKind, string> = {
+  none: "Still",
+  spin: "Spin",
+  sway: "Sway",
+  flap: "Flap",
+  wag: "Wag",
+  bob: "Bob",
+  pulse: "Pulse",
+};
+
+/** The person's own motion choices; anything left out follows the AI's pick ("Auto"). */
+export interface MotionChoice {
+  object?: ObjectMotion;
+  /** 0.25..3 for the whole object and all its parts */
+  speed?: number;
+  parts?: Record<string, Partial<PartMotion>>;
+}
+
+/** A part's motion after the person's choices. */
+export function effectivePartMotion(look: PartLook | undefined, choice: MotionChoice | undefined, partId: string): PartMotion {
+  const base: PartMotion = look?.motion ?? { kind: "none", axis: "z", speed: 1, amount: 1 };
+  const m = { ...base, ...(choice?.parts?.[partId] ?? {}) };
+  return { ...m, speed: m.speed * (choice?.speed ?? 1) };
+}
+
+export function effectiveObjectMotion(look: ObjectLook | null | undefined, choice: MotionChoice | undefined): ObjectMotion {
+  return choice?.object ?? look?.motion ?? "none";
+}
 
 export interface PartMotion {
   kind: MotionKind;
@@ -116,9 +156,12 @@ export function partMotionAt(m: PartMotion, t: number, phase = 0): { angle: numb
 }
 
 /** Whole-object motion at time t: offset (world units, scaled by object size) and small tilts (radians). */
-export function objectMotionAt(kind: ObjectMotion, t: number, size: number): { y: number; roll: number; pitch: number; yaw: number; squash: number } {
+export function objectMotionAt(kind: ObjectMotion, time: number, size: number, speed = 1): { y: number; roll: number; pitch: number; yaw: number; squash: number } {
+  const t = time * speed;
   const s = (f: number, p = 0) => Math.sin(t * Math.PI * 2 * f + p);
   switch (kind) {
+    case "turntable":
+      return { y: 0, roll: 0, pitch: 0, yaw: t * Math.PI * 2 * 0.12, squash: 1 };
     case "fly":
       return { y: size * (0.35 + 0.05 * s(0.35)), roll: 0.08 * s(0.25), pitch: 0.04 * s(0.35, 1), yaw: 0, squash: 1 };
     case "float":
