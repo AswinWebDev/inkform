@@ -1,0 +1,9 @@
+node_modules
+dist
+data
+.env
+.env.*
+*.log
+.DS_Store
+01_HACKATHON_BRIEF.md
+02_APP_IDEA.md

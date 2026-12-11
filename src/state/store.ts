@@ -1,0 +1,654 @@
+import { create } from "zustand";
+import type { Ambiguity, Finish, ObjectManifest, PartManifest, Stroke } from "../../shared/plan.ts";
+import { api, type GenerateEvent, type ParamInfo } from "../api.ts";
+
+export type Stage = "reading" | "thinking" | "building" | "ready" | "failed";
+
+export interface RawStroke {
+  id: string;
+  points: number[][];
+}
+
+export interface SceneObject {
+  key: string;
+  id: string | null;
+  status: "generating" | "ready" | "failed";
+  stage: Stage;
+  stageMessage: string;
+  startedAt: number;
+  readyMs?: number;
+  firstPartMs?: number;
+  title: string;
+  subject: string;
+  view: string;
+  up: "y" | "z";
+  features: ObjectManifest["features"];
+  ambiguity: Ambiguity | null;
+  parts: PartManifest[];
+  params: ParamInfo[];
+  values: Record<string, number>;
+  /** normalized strokes (from the server) for the sketch thumbnail */
+  strokes: Stroke[];
+  /** the pad strokes, kept for retry and the source card */
+  rawStrokes: RawStroke[];
+  padSize: [number, number];
+  hint?: string;
+  position: [number, number];
+  rotationY: number;
+  scale: number;
+  error?: string;
+  remixing?: string;
+  /** a second model is double-checking how the drawing was read */
+  reviewing?: boolean;
+  /** bumped when parts or parameters are added/removed (panels depend on it) */
+  structure: number;
+}
+
+export interface Selection {
+  key: string;
+  partIds: string[];
+}
+
+export interface Transform3 {
+  position: [number, number];
+  rotationY: number;
+  scale: number;
+}
+
+type Command =
+  | { t: "params"; key: string; before: Record<string, number>; after: Record<string, number> }
+  | { t: "material"; key: string; partIds: string[]; before: { color: string; finish: Finish }[]; after: { color?: string; finish?: Finish } }
+  | { t: "transform"; key: string; before: Transform3; after: Transform3 }
+  | { t: "add"; object: SceneObject; index: number }
+  | { t: "remove"; object: SceneObject; index: number };
+
+export interface Toast {
+  id: number;
+  text: string;
+  tone: "info" | "error" | "success";
+}
+
+interface State {
+  objects: SceneObject[];
+  selection: Selection | null;
+  hover: { key: string; partId: string } | null;
+  drawOpen: boolean;
+  drawFor: { replaceKey?: string; hint?: string } | null;
+  past: Command[];
+  future: Command[];
+  toasts: Toast[];
+  readOnly: boolean;
+  dragging: boolean;
+  focusRequest: { key: string; n: number; smooth: boolean } | null;
+}
+
+const LS_KEY = "inkform.scene.v1";
+let toastId = 1;
+const newKey = () => Math.random().toString(36).slice(2, 10);
+
+export const useStore = create<State>(() => ({
+  objects: [],
+  selection: null,
+  hover: null,
+  drawOpen: true,
+  drawFor: null,
+  past: [],
+  future: [],
+  toasts: [],
+  readOnly: false,
+  dragging: false,
+  focusRequest: null,
+}));
+
+const set = useStore.setState;
+const get = useStore.getState;
+
+export function getObject(key: string): SceneObject | undefined {
+  return get().objects.find((o) => o.key === key);
+}
+
+function patch(key: string, fn: (o: SceneObject) => Partial<SceneObject>) {
+  set((s) => ({ objects: s.objects.map((o) => (o.key === key ? { ...o, ...fn(o) } : o)) }));
+}
+
+export function toast(text: string, tone: Toast["tone"] = "info") {
+  const id = toastId++;
+  set((s) => ({ toasts: [...s.toasts.slice(-2), { id, text, tone }] }));
+  setTimeout(() => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), tone === "error" ? 6000 : 3200);
+}
+
+function record(cmd: Command) {
+  set((s) => ({ past: [...s.past.slice(-99), cmd], future: [] }));
+  persist();
+}
+
+// ------------------------------------------------------------------ placement
+
+/** Approximate footprint radius used to place new objects side by side. */
+function footprint(o: SceneObject) {
+  return 1.25 * o.scale;
+}
+
+function nextSlot(): [number, number] {
+  const objs = get().objects.filter((o) => o.status !== "failed");
+  if (objs.length === 0) return [0, 0];
+  const maxX = Math.max(...objs.map((o) => o.position[0] + footprint(o)));
+  return [maxX + 1.4, 0];
+}
+
+// ------------------------------------------------------------------ generation
+
+function applyManifest(key: string, m: ObjectManifest) {
+  patch(key, (o) => ({
+    id: m.id,
+    title: m.title,
+    subject: m.subject,
+    view: m.view,
+    up: m.up,
+    features: m.features,
+    ambiguity: m.ambiguity ?? null,
+    parts: m.parts,
+    params: m.params,
+    values: { ...m.values, ...pickKnown(o.values, m.params) },
+    strokes: m.sketch.strokes,
+    structure: o.structure + 1,
+  }));
+}
+
+function pickKnown(values: Record<string, number>, params: ParamInfo[]) {
+  const out: Record<string, number> = {};
+  for (const p of params) if (p.id in values) out[p.id] = values[p.id]!;
+  return out;
+}
+
+export async function generate(rawStrokes: RawStroke[], padSize: [number, number], opts: { replaceKey?: string; hint?: string } = {}) {
+  const replacing = opts.replaceKey ? getObject(opts.replaceKey) : undefined;
+  const key = replacing?.key ?? newKey();
+  const base: SceneObject = {
+    key,
+    id: null,
+    status: "generating",
+    stage: "reading",
+    stageMessage: "Reading your drawing",
+    startedAt: performance.now(),
+    title: "",
+    subject: "",
+    view: "side",
+    up: "y",
+    features: [],
+    ambiguity: null,
+    parts: [],
+    params: [],
+    values: {},
+    strokes: [],
+    rawStrokes,
+    padSize,
+    hint: opts.hint,
+    position: replacing?.position ?? nextSlot(),
+    rotationY: replacing?.rotationY ?? 0,
+    scale: replacing?.scale ?? 1,
+    structure: 0,
+  };
+  if (replacing) set((s) => ({ objects: s.objects.map((o) => (o.key === key ? base : o)) }));
+  else set((s) => ({ objects: [...s.objects, base] }));
+  set({ selection: null, drawOpen: false, drawFor: null });
+  requestFocus(key);
+  try {
+    for await (const e of api.generate(rawStrokes, opts.hint)) {
+      handleEvent(key, e);
+    }
+    const o = getObject(key);
+    if (o && o.status === "generating") {
+      throw new Error("The connection closed before the model finished. Your drawing is safe.");
+    }
+    patch(key, () => ({ reviewing: false }));
+    if (o?.status === "ready" && !replacing) record({ t: "add", object: getObject(key)!, index: get().objects.findIndex((x) => x.key === key) });
+  } catch (err) {
+    const cur = getObject(key);
+    // a dropped connection after the object is ready only loses the second opinion
+    if (cur?.status === "ready") patch(key, () => ({ reviewing: false }));
+    else patch(key, () => ({ status: "failed", stage: "failed", error: (err as Error).message, reviewing: false }));
+  }
+  persist();
+}
+
+function handleEvent(key: string, e: GenerateEvent) {
+  switch (e.type) {
+    case "object":
+      patch(key, () => ({ id: e.id }));
+      break;
+    case "status":
+      patch(key, () => ({ stage: e.stage, stageMessage: e.message }));
+      break;
+    case "interpretation":
+      patch(key, () => ({ title: e.title, subject: e.subject, view: e.view, up: e.view === "top" ? "z" : "y", features: e.features, ambiguity: e.ambiguity ?? null }));
+      break;
+    case "part":
+      patch(key, (o) => ({
+        parts: [...o.parts.filter((p) => p.id !== e.part.id), e.part],
+        params: e.params,
+        values: { ...e.values, ...pickKnown(o.values, e.params) },
+        firstPartMs: o.firstPartMs ?? Math.round(performance.now() - o.startedAt),
+        structure: o.structure + 1,
+      }));
+      break;
+    case "manifest":
+      applyManifest(key, e.manifest);
+      patch(key, (o) => ({ status: "ready", stage: "ready", readyMs: Math.round(performance.now() - o.startedAt), reviewing: !o.hint }));
+      break;
+    case "ambiguity":
+      patch(key, () => ({ ambiguity: e.ambiguity }));
+      break;
+    case "error":
+      patch(key, () => ({ status: "failed", stage: "failed", error: e.message }));
+      break;
+  }
+}
+
+export function retry(key: string) {
+  const o = getObject(key);
+  if (!o) return;
+  void generate(o.rawStrokes, o.padSize, { replaceKey: key, hint: o.hint });
+}
+
+export function chooseInterpretation(key: string, option: { label: string; description: string }) {
+  const o = getObject(key);
+  if (!o) return;
+  void generate(o.rawStrokes, o.padSize, { replaceKey: key, hint: `It is ${option.label}: ${option.description}` });
+}
+
+// ------------------------------------------------------------------ selection
+
+export function select(key: string, partIds: string[]) {
+  set({ selection: { key, partIds } });
+}
+export function clearSelection() {
+  set({ selection: null });
+}
+export function requestFocus(key: string, smooth = true) {
+  set((s) => ({ focusRequest: { key, n: (s.focusRequest?.n ?? 0) + 1, smooth } }));
+}
+
+// ------------------------------------------------------------------ parameters
+
+interface SyncState {
+  pending: Record<string, number> | null;
+  inflight: boolean;
+  seq: number;
+}
+const sync = new Map<string, SyncState>();
+
+function syncState(key: string): SyncState {
+  let s = sync.get(key);
+  if (!s) {
+    s = { pending: null, inflight: false, seq: 0 };
+    sync.set(key, s);
+  }
+  return s;
+}
+
+/** Sends parameter values to Blender, one request at a time, newest values only. */
+function pushParams(key: string, values: Record<string, number>) {
+  const st = syncState(key);
+  st.pending = { ...(st.pending ?? {}), ...values };
+  if (st.inflight) return;
+  const loop = async () => {
+    while (st.pending) {
+      const o = getObject(key);
+      if (!o?.id) return;
+      const send = st.pending;
+      st.pending = null;
+      st.inflight = true;
+      const seq = ++st.seq;
+      try {
+        const res = await api.params(o.id, send, seq);
+        // Requests run one at a time, so responses arrive in order: each one is
+        // at least as new as what is on screen, and a later one overrides it.
+        if (res.parts.length) {
+          patch(key, (cur) => ({
+            parts: cur.parts.map((p) => {
+              const np = res.parts.find((q) => q.id === p.id);
+              return np ? { ...np, color: p.color, finish: p.finish } : p;
+            }),
+          }));
+        }
+      } catch (err) {
+        toast((err as Error).message, "error");
+      } finally {
+        st.inflight = false;
+      }
+    }
+  };
+  void loop();
+}
+
+/** Live change while dragging: instant locally, Blender rebuild throttled. */
+export function previewParams(key: string, values: Record<string, number>) {
+  patch(key, (o) => ({ values: { ...o.values, ...clampValues(o.params, values) } }));
+  const o = getObject(key);
+  if (!o) return;
+  const geometry = Object.keys(values).filter((id) => !o.params.find((p) => p.id === id)?.transformOnly);
+  if (geometry.length) throttledPush(key);
+}
+
+const pushTimers = new Map<string, number>();
+function throttledPush(key: string) {
+  if (pushTimers.has(key)) return;
+  pushTimers.set(
+    key,
+    window.setTimeout(() => {
+      pushTimers.delete(key);
+      const o = getObject(key);
+      if (o) pushParams(key, o.values);
+    }, 70),
+  );
+}
+
+function clampValues(params: ParamInfo[], values: Record<string, number>) {
+  const out: Record<string, number> = {};
+  for (const [id, v] of Object.entries(values)) {
+    const p = params.find((q) => q.id === id);
+    if (!p || !Number.isFinite(v)) continue;
+    let x = Math.min(Math.max(v, p.min), p.max);
+    if (p.kind === "count" || p.kind === "toggle") x = Math.round(x);
+    out[id] = x;
+  }
+  return out;
+}
+
+/** Commits an edit (end of drag, preset, undo...) and records it for undo. */
+export function commitParams(key: string, before: Record<string, number>, after: Record<string, number>, recordIt = true) {
+  const o = getObject(key);
+  if (!o) return;
+  const clean = clampValues(o.params, after);
+  patch(key, (cur) => ({ values: { ...cur.values, ...clean } }));
+  pushParams(key, clean);
+  const changed = Object.keys(clean).some((k) => clean[k] !== before[k]);
+  if (recordIt && changed) record({ t: "params", key, before, after: clean });
+  persist();
+}
+
+export function applyPreset(key: string, values: Record<string, number>) {
+  const o = getObject(key);
+  if (!o) return;
+  const known = clampValues(o.params, values);
+  if (Object.keys(known).length === 0) return;
+  const before = Object.fromEntries(Object.keys(known).map((k) => [k, o.values[k] ?? 0]));
+  commitParams(key, before, known);
+}
+
+export function resetParams(key: string, ids: string[]) {
+  const o = getObject(key);
+  if (!o) return;
+  const before = Object.fromEntries(ids.map((k) => [k, o.values[k] ?? 0]));
+  const after = Object.fromEntries(ids.map((k) => [k, o.params.find((p) => p.id === k)?.value ?? 1]));
+  commitParams(key, before, after);
+}
+
+// ------------------------------------------------------------------ materials
+
+export function setMaterial(key: string, partIds: string[], change: { color?: string; finish?: Finish }, recordIt = true) {
+  const o = getObject(key);
+  if (!o?.id) return;
+  const ids = partIds.length ? partIds : o.parts.map((p) => p.id);
+  const before = ids.map((id) => {
+    const p = o.parts.find((q) => q.id === id)!;
+    return { color: p.color, finish: p.finish };
+  });
+  patch(key, (cur) => ({
+    parts: cur.parts.map((p) => (ids.includes(p.id) ? { ...p, ...(change.color ? { color: change.color } : {}), ...(change.finish ? { finish: change.finish } : {}) } : p)),
+  }));
+  if (recordIt) record({ t: "material", key, partIds: ids, before, after: change });
+  api.material(o.id, ids, change.color, change.finish).catch((err) => toast((err as Error).message, "error"));
+  persist();
+}
+
+function restoreMaterials(key: string, partIds: string[], before: { color: string; finish: Finish }[]) {
+  const o = getObject(key);
+  if (!o?.id) return;
+  partIds.forEach((id, i) => {
+    const b = before[i]!;
+    patch(key, (cur) => ({ parts: cur.parts.map((p) => (p.id === id ? { ...p, color: b.color, finish: b.finish } : p)) }));
+    api.material(o.id!, [id], b.color, b.finish).catch(() => {});
+  });
+}
+
+// ------------------------------------------------------------------ object transforms
+
+export function transformOf(o: SceneObject): Transform3 {
+  return { position: [...o.position] as [number, number], rotationY: o.rotationY, scale: o.scale };
+}
+
+export function previewTransform(key: string, t: Partial<Transform3>) {
+  patch(key, () => t);
+}
+
+export function commitTransform(key: string, before: Transform3) {
+  const o = getObject(key);
+  if (!o) return;
+  const after = transformOf(o);
+  if (JSON.stringify(after) !== JSON.stringify(before)) record({ t: "transform", key, before, after });
+  persist();
+}
+
+export function rotateObject(key: string, deltaDeg: number) {
+  const o = getObject(key);
+  if (!o) return;
+  const before = transformOf(o);
+  patch(key, (cur) => ({ rotationY: cur.rotationY + (deltaDeg * Math.PI) / 180 }));
+  commitTransform(key, before);
+}
+
+export function scaleObject(key: string, factor: number) {
+  const o = getObject(key);
+  if (!o) return;
+  const before = transformOf(o);
+  patch(key, (cur) => ({ scale: Math.min(Math.max(cur.scale * factor, 0.2), 5) }));
+  commitTransform(key, before);
+}
+
+// ------------------------------------------------------------------ add / remove / duplicate
+
+export function removeObject(key: string) {
+  const index = get().objects.findIndex((o) => o.key === key);
+  const o = get().objects[index];
+  if (!o) return;
+  set((s) => ({ objects: s.objects.filter((x) => x.key !== key), selection: s.selection?.key === key ? null : s.selection }));
+  if (o.status === "ready") record({ t: "remove", object: o, index });
+  persist();
+}
+
+export async function duplicateObject(key: string) {
+  const o = getObject(key);
+  if (!o?.id || o.status !== "ready") return;
+  try {
+    const { manifest } = await api.clone(o.id);
+    const copy: SceneObject = {
+      ...o,
+      key: newKey(),
+      id: manifest.id,
+      parts: manifest.parts.map((p) => ({ ...p, color: o.parts.find((q) => q.id === p.id)?.color ?? p.color, finish: o.parts.find((q) => q.id === p.id)?.finish ?? p.finish })),
+      position: [o.position[0] + footprint(o) * 1.6, o.position[1] + 0.4],
+    };
+    set((s) => ({ objects: [...s.objects, copy], selection: { key: copy.key, partIds: [] } }));
+    record({ t: "add", object: copy, index: get().objects.length - 1 });
+    toast(`Duplicated ${o.title || "object"}`, "success");
+  } catch (err) {
+    toast((err as Error).message, "error");
+  }
+}
+
+// ------------------------------------------------------------------ remix
+
+export async function remix(key: string, instruction: string, partIds: string[]) {
+  const o = getObject(key);
+  if (!o?.id || o.remixing) return;
+  patch(key, () => ({ remixing: instruction }));
+  try {
+    for await (const e of api.remix(o.id, instruction, partIds)) {
+      if (e.type === "remove") {
+        patch(key, (cur) => ({ parts: cur.parts.filter((p) => !e.ids.includes(p.id)), structure: cur.structure + 1 }));
+        set((s) => (s.selection?.key === key ? { selection: { key, partIds: s.selection.partIds.filter((id) => !e.ids.includes(id)) } } : {}));
+      } else if (e.type === "part") {
+        patch(key, (cur) => ({
+          parts: cur.parts.some((p) => p.id === e.part.id) ? cur.parts.map((p) => (p.id === e.part.id ? e.part : p)) : [...cur.parts, e.part],
+          params: e.params,
+          values: { ...e.values, ...pickKnown(cur.values, e.params) },
+          structure: cur.structure + 1,
+        }));
+      } else if (e.type === "done") {
+        applyManifest(key, e.manifest);
+        toast(e.summary, "success");
+        const added = e.manifest.parts.filter((p) => !o.parts.some((q) => q.id === p.id));
+        if (added[0]) select(key, [added[0].id]);
+      } else if (e.type === "error") {
+        toast(e.message, "error");
+      }
+    }
+  } catch (err) {
+    toast((err as Error).message, "error");
+  } finally {
+    patch(key, () => ({ remixing: undefined }));
+    persist();
+  }
+}
+
+// ------------------------------------------------------------------ undo / redo
+
+function apply(cmd: Command, dir: "undo" | "redo") {
+  switch (cmd.t) {
+    case "params": {
+      const values = dir === "undo" ? cmd.before : cmd.after;
+      commitParams(cmd.key, {}, values, false);
+      break;
+    }
+    case "material":
+      if (dir === "undo") restoreMaterials(cmd.key, cmd.partIds, cmd.before);
+      else setMaterial(cmd.key, cmd.partIds, cmd.after, false);
+      break;
+    case "transform": {
+      const t = dir === "undo" ? cmd.before : cmd.after;
+      patch(cmd.key, () => ({ position: [...t.position] as [number, number], rotationY: t.rotationY, scale: t.scale }));
+      break;
+    }
+    case "add":
+      if (dir === "undo") set((s) => ({ objects: s.objects.filter((o) => o.key !== cmd.object.key), selection: s.selection?.key === cmd.object.key ? null : s.selection }));
+      else set((s) => ({ objects: insertAt(s.objects, cmd.object, cmd.index) }));
+      break;
+    case "remove":
+      if (dir === "undo") set((s) => ({ objects: insertAt(s.objects, cmd.object, cmd.index) }));
+      else set((s) => ({ objects: s.objects.filter((o) => o.key !== cmd.object.key) }));
+      break;
+  }
+}
+
+function insertAt(list: SceneObject[], o: SceneObject, index: number) {
+  const out = list.filter((x) => x.key !== o.key);
+  out.splice(Math.min(index, out.length), 0, o);
+  return out;
+}
+
+export function undo() {
+  const cmd = get().past.at(-1);
+  if (!cmd) return;
+  set((s) => ({ past: s.past.slice(0, -1), future: [...s.future, cmd] }));
+  apply(cmd, "undo");
+  persist();
+}
+
+export function redo() {
+  const cmd = get().future.at(-1);
+  if (!cmd) return;
+  set((s) => ({ future: s.future.slice(0, -1), past: [...s.past, cmd] }));
+  apply(cmd, "redo");
+  persist();
+}
+
+// ------------------------------------------------------------------ drawing pad
+
+export function openDraw(opts: { replaceKey?: string; hint?: string } = {}) {
+  set({ drawOpen: true, drawFor: opts });
+}
+export function closeDraw() {
+  if (get().objects.length === 0) return;
+  set({ drawOpen: false, drawFor: null });
+}
+
+// ------------------------------------------------------------------ persistence
+
+let persistTimer: number | undefined;
+export function persist() {
+  if (get().readOnly) return;
+  window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => {
+    const objects = get().objects.map((o) => ({ ...o, remixing: undefined, reviewing: false }));
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({ v: 1, objects }));
+    } catch {
+      /* storage full or unavailable */
+    }
+  }, 250);
+}
+
+export async function restoreLocal(): Promise<boolean> {
+  let saved: { objects?: SceneObject[] } | null = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(LS_KEY) ?? "null");
+  } catch {
+    saved = null;
+  }
+  const objects = (saved?.objects ?? []).filter((o) => o && o.key && Array.isArray(o.rawStrokes));
+  if (!objects.length) return false;
+  set({ objects: objects.map((o) => ({ ...o, startedAt: performance.now() })), drawOpen: false });
+  // reconcile anything that was still generating when the page closed
+  for (const o of objects) {
+    if (o.status !== "generating") continue;
+    if (!o.id) {
+      patch(o.key, () => ({ status: "failed", stage: "failed", error: "The page closed before this finished. Your drawing is safe." }));
+      continue;
+    }
+    try {
+      const res = await api.object(o.id);
+      if (res.status === "ready") {
+        applyManifest(o.key, res.manifest);
+        patch(o.key, () => ({ status: "ready", stage: "ready" }));
+      } else {
+        patch(o.key, () => ({ status: "failed", stage: "failed", error: res.error ?? "This one didn't finish. Your drawing is safe." }));
+      }
+    } catch {
+      patch(o.key, () => ({ status: "failed", stage: "failed", error: "This one didn't finish. Your drawing is safe." }));
+    }
+  }
+  return true;
+}
+
+export function clearScene() {
+  set({ objects: [], selection: null, past: [], future: [], drawOpen: true, drawFor: null });
+  localStorage.removeItem(LS_KEY);
+}
+
+// ------------------------------------------------------------------ sharing
+
+export async function shareScene(): Promise<string> {
+  const objects = get()
+    .objects.filter((o) => o.status === "ready")
+    .map((o) => ({ ...o, remixing: undefined, rawStrokes: o.rawStrokes }));
+  const { id } = await api.saveScene({ v: 1, objects });
+  return `${location.origin}/?scene=${id}`;
+}
+
+export async function loadSharedScene(id: string) {
+  const rec = await api.loadScene(id);
+  const scene = rec.scene as { objects?: SceneObject[] };
+  set({ objects: (scene.objects ?? []).map((o) => ({ ...o, startedAt: performance.now() })), readOnly: true, drawOpen: false, selection: null });
+}
+
+export function setDragging(v: boolean) {
+  set({ dragging: v });
+}
+
+export function setHover(h: State["hover"]) {
+  const cur = get().hover;
+  if (cur?.key === h?.key && cur?.partId === h?.partId) return;
+  set({ hover: h });
+}

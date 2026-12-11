@@ -1,0 +1,161 @@
+import { useMemo } from "react";
+import { normalizeStrokes } from "../../shared/geometry.ts";
+import { chooseInterpretation, openDraw, removeObject, retry, select, useStore, type SceneObject } from "../state/store.ts";
+import { Icon, Spinner } from "./Icon.tsx";
+
+export function SketchThumb({ o, size = 72 }: { o: SceneObject; size?: number }) {
+  const paths = useMemo(() => {
+    const strokes = o.strokes.length ? o.strokes : normalizeStrokes(o.rawStrokes).strokes;
+    return strokes
+      .filter((s) => s.points.length > 1)
+      .map((s) => s.points.map(([x, y], i) => `${i ? "L" : "M"}${(x * 44).toFixed(1)} ${(-y * 44).toFixed(1)}`).join(""));
+  }, [o.strokes, o.rawStrokes]);
+  return (
+    <svg className="thumb" width={size} height={size} viewBox="-50 -50 100 100" aria-hidden="true">
+      {paths.map((d, i) => (
+        <path key={i} d={d} />
+      ))}
+    </svg>
+  );
+}
+
+const STEPS: { stage: SceneObject["stage"]; label: string }[] = [
+  { stage: "reading", label: "Reading your drawing" },
+  { stage: "building", label: "Building in Blender" },
+  { stage: "ready", label: "Ready to edit" },
+];
+
+function stageIndex(s: SceneObject["stage"]) {
+  if (s === "thinking") return 0;
+  if (s === "failed") return -1;
+  return STEPS.findIndex((x) => x.stage === s);
+}
+
+function Progress({ o }: { o: SceneObject }) {
+  const at = stageIndex(o.stage);
+  return (
+    <ol className="progress">
+      {STEPS.slice(0, 2).map((s, i) => {
+        const done = at > i || o.status === "ready";
+        const active = at === i && o.status === "generating";
+        return (
+          <li key={s.stage} className={done ? "done" : active ? "active" : ""}>
+            <span className="mark">{done ? <Icon name="check" size={13} /> : active ? <Spinner size={12} /> : null}</span>
+            <span>
+              {i === 1 && o.parts.length ? `Building in Blender · ${o.parts.length} part${o.parts.length > 1 ? "s" : ""}` : s.label}
+            </span>
+          </li>
+        );
+      })}
+      {o.parts.length ? (
+        <li className="parts">
+          {o.parts.map((p) => (
+            <span key={p.id} className="part-pill" style={{ ["--c" as string]: p.color }}>
+              {p.name}
+            </span>
+          ))}
+        </li>
+      ) : null}
+    </ol>
+  );
+}
+
+function Card({ o, selected }: { o: SceneObject; selected: boolean }) {
+  const readOnly = useStore((s) => s.readOnly);
+  const generating = o.status === "generating";
+  const failed = o.status === "failed";
+  return (
+    <article
+      className={`obj-card${selected ? " selected" : ""}${failed ? " failed" : ""}`}
+      onClick={() => o.status === "ready" && select(o.key, [])}
+      aria-busy={generating}
+    >
+      <div className="obj-card-top">
+        <SketchThumb o={o} />
+        <div className="obj-card-meta">
+          <h3>{o.title || (failed ? "Not built" : "Reading…")}</h3>
+          {o.status === "ready" ? (
+            <p className="muted">
+              {o.parts.length} parts{o.readyMs ? ` · built in ${(o.readyMs / 1000).toFixed(1)}s` : ""}
+            </p>
+          ) : generating ? (
+            <p className="muted live">{o.stageMessage}</p>
+          ) : (
+            <p className="error-text">{o.error}</p>
+          )}
+        </div>
+      </div>
+      {o.features.length ? (
+        <ul className="features" aria-label="What you drew">
+          {o.features.map((f) => (
+            <li key={f.text} className={f.status ?? ""} title={f.status ? `Feature ${f.status}` : undefined}>
+              <Icon name={f.status === "missing" ? "close" : "check"} size={12} />
+              {f.text}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {generating ? <Progress o={o} /> : null}
+      {o.reviewing && !o.ambiguity ? (
+        <p className="reviewing">
+          <Spinner size={11} /> Double-checking how I read your drawing…
+        </p>
+      ) : null}
+      {o.ambiguity && o.status === "ready" && !readOnly ? (
+        <div className="ambiguity" onClick={(e) => e.stopPropagation()}>
+          <span>
+            <strong>Did I read that right?</strong> {o.ambiguity.question}
+          </span>
+          <div className="ambiguity-options">
+            {o.ambiguity.options.map((opt, i) => (
+              <button key={opt.label} type="button" className={i === 0 ? "on" : ""} disabled={i === 0} onClick={() => chooseInterpretation(o.key, opt)} title={opt.description}>
+                {i === 0 ? <Icon name="check" size={12} /> : null}
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {!readOnly ? (
+        <div className="obj-card-actions" onClick={(e) => e.stopPropagation()}>
+          {failed ? (
+            <button type="button" className="primary small" onClick={() => retry(o.key)}>
+              Try again
+            </button>
+          ) : null}
+          {!generating ? (
+            <button type="button" className="ghost small" onClick={() => openDraw({ replaceKey: o.key })} title="Change the drawing and rebuild">
+              <Icon name="redraw" size={14} /> Redraw
+            </button>
+          ) : null}
+          {failed ? (
+            <button type="button" className="ghost small" onClick={() => removeObject(o.key)}>
+              Discard
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+export function ObjectRail() {
+  const objects = useStore((s) => s.objects);
+  const selection = useStore((s) => s.selection);
+  const readOnly = useStore((s) => s.readOnly);
+  if (!objects.length) return null;
+  return (
+    <aside className="rail" aria-label="Your objects">
+      {!readOnly ? (
+        <button type="button" className="primary draw-new" onClick={() => openDraw()}>
+          <Icon name="pencil" /> Draw another
+        </button>
+      ) : null}
+      <div className="rail-list">
+        {objects.map((o) => (
+          <Card key={o.key} o={o} selected={selection?.key === o.key} />
+        ))}
+      </div>
+    </aside>
+  );
+}

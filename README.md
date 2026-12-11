@@ -1,0 +1,132 @@
+# Inkform — draw it, Blender builds it, tap to tweak
+
+Draw anything with a mouse, finger or pen. Inkform reads the drawing, Blender builds it in 3D from
+**your own lines**, and when you tap any part you get controls composed for that exact part with
+[OpenUI](https://www.openui.com). Widen a plane's wings, thicken a teapot's handle, repaint a lamp shade,
+or tap an idea like "Add a wingtip tank" and watch new geometry appear. No typing, no Blender install.
+
+Built by **Aswin Vinod** for the [Burn The Chat — OpenUI Buildathon](https://www.burnthechat.com/), Application track.
+
+## What happens when you press "Make it 3D"
+
+1. **Read.** DeepSeek V4.1 Flash (via Venice) sees the drawing, a copy with a coordinate grid and coloured
+   stroke ids, and the simplified stroke data. It answers with a *recipe* per part: which strokes the part
+   is made of and how to build it (`body`, `round`, `flat`, `puff`, `fold`, `tube`, `disc`, `ball`, `box`,
+   or `custom` for parts that weren't drawn). It also names the distinctive things you drew
+   ("Two tail fins", "Loop handle").
+2. **Build from your lines.** The server turns recipes into exact geometry from the strokes themselves:
+   a fuselage is lofted along the drawn silhouette, a teapot body is the drawn outline revolved, a canopy
+   is the outline *inflated* like a balloon, two parallel lines become one tapered spout, a wing drawn on
+   a side view folds out of the page and is mirrored. Details drawn on a body (windows, eyes, doors) are
+   placed on that body's surface. Headless Blender workers build each part **while the model is still
+   writing**, so parts pop in one by one, right on top of your floating ink lines.
+3. **Double-check.** A second model (MiniMax M4) reviews the reading in the background. If it disagrees
+   ("Is the shape under the body a wing or a pod?") you get a one-tap choice that rebuilds with that reading.
+4. **Edit through OpenUI.** Tap a part and the model composes an OpenUI Lang panel from Inkform's
+   component library (`Slider`, `Angle`, `Stepper`, `Toggle`, `Paint`, `Finish`, `Chips`, `Drawn`, …),
+   bound to that part's real parameters, with paint names and presets that suit the part and custom actions
+   `@SetParams` (presets), `@Remix` (new geometry) and `@Select` (jump to a related part). The official
+   OpenUI `Renderer` streams it in.
+
+Every control is real: parameters are wired by the compiler, not by the model, and each generated program
+is validated with OpenUI's parser **and** against the selection's actual capabilities. A control bound to
+a parameter that doesn't exist renders nothing; an unusable program is replaced by a deterministic panel.
+
+## Edits that feel instant
+
+- **Transform parameters** (length, span, sweep, tilt, size) preview immediately in three.js using the
+  same transform math Blender uses (`shared/transform.ts`). Attached parts follow their parent: make a
+  teapot taller and its lid, spout and handle ride along.
+- **Geometry parameters** (thickness, puffiness) rebuild the part in Blender. A part rebuild takes
+  3–11 ms in Blender; the browser keeps the old mesh until the new GLB arrives, so nothing flickers.
+  Requests are strictly sequential, so a slow response can never overwrite a newer edit.
+- Part GLBs are content-hashed, so **undo** of a geometry edit is a cache hit.
+- Everything is undoable (`⌘Z` / `⇧⌘Z`): parameters, paint, finish, placement, add/delete/duplicate.
+
+## Measured (Apple M4, Venice API, December 2026)
+
+| What | Result |
+|---|---|
+| Sketch → ready 3D object (12 varied test drawings) | 12/12 built, median **4.4 s** (3.2–8.6 s) |
+| First part on screen | ~3.3–3.7 s |
+| Blender part rebuild / full object build + export | 3–11 ms / ~70 ms (after warm-up) |
+| Parameter edit round trip (local) | ~30 ms |
+| Planner tokens per object | ~2.8k in / ~0.5k out |
+
+Cost per object is a few cents at Venice list prices (planner ≈ $0.002, reviewer ≈ $0.007, panels ≈ $0.007,
+estimated from measured planner tokens and typical panel/review sizes). Generation is rate-limited per IP
+(`GENERATIONS_PER_HOUR`).
+
+## Run it
+
+Requirements: Node 22+, Blender 4.5 LTS, a [Venice](https://venice.ai) API key.
+
+```bash
+cp .env.example .env   # add VENICE_API_KEY
+npm install
+npm run dev            # web on http://localhost:5173, API on :8787
+```
+
+`BLENDER_PATH` defaults to `~/Applications/Blender.app/Contents/MacOS/Blender` on macOS and `blender`
+elsewhere. Models are configurable in `.env` (`VENICE_MODEL_PLANNER`, `VENICE_MODEL_UI`,
+`VENICE_MODEL_REVIEWER`, `VENICE_MODEL_FALLBACK`); MiniMax M4 is the automatic fallback if DeepSeek fails.
+
+Production (one process serves the app, the API and the assets):
+
+```bash
+npm run build && npm start      # PORT / API_PORT, DATA_DIR, BLENDER_WORKERS
+```
+
+Docker (bundles Linux Blender; no GPU needed):
+
+```bash
+docker build -t inkform .
+docker run -p 8080:8080 -e VENICE_API_KEY=... -v inkform-data:/data inkform
+```
+
+## Tests and evaluation
+
+```bash
+npm test                                         # core logic: expressions, compiler, transforms, panel validation
+npm run typecheck
+npx tsx scripts/blender-smoke.ts                 # Blender builds two hand-written models and renders previews
+npm run eval -- deepseek-v4-1-flash off          # all fixture sketches → plans → Blender renders → contact sheet
+```
+
+The evaluation writes `data/eval/<model>-<thinking>/index.html`: each fixture sketch beside its front and
+three-quarter Blender renders, with timings and the parts the model chose.
+
+## Layout
+
+```
+src/            React app: drawing pad, three.js viewport, OpenUI renderers, store (undo, persistence)
+shared/         Plan types, safe expression evaluator, transforms, stroke geometry, OpenUI library
+server/         Express API, Venice client, planner / reviewer / panels / remix, recipe compiler, Blender pool
+blender/        worker.py: headless Blender geometry (loft, lathe, inflate, extrude, tube, …) + GLB export
+fixtures/       Test sketches (stroke data + rendered PNGs)
+scripts/        Smoke tests, evaluation, fixture generator
+```
+
+## Design notes
+
+- **Why recipes instead of model-written coordinates?** When the model wrote full 3D coordinates, a plan
+  took 48–95 s and only roughly matched the drawing. Classifying strokes and building geometry from them
+  is ~10× faster and keeps the person's silhouettes, counts and proportions by construction.
+- **Why a dedicated Blender worker instead of a general MCP-for-Blender bridge?** The worker only runs a
+  fixed set of geometry operations on numbers the server has evaluated and clamped; it never executes
+  model-written code, which matters for a public demo. Each command is stateless, so workers can be pooled,
+  restarted on timeout and scaled.
+- The model never decides what a control does: the compiler wires every parameter into transforms or
+  geometry, so generated panels can only bind to capabilities that exist.
+
+## Known limitations
+
+- One drawing is one view; depth is inferred. Front views of things that point at you (a snowman's nose)
+  are sometimes built sideways.
+- Remix ("Add a wingtip tank") writes new geometry from coordinates, so placement can be approximate.
+- Remix edits are not part of the undo history yet.
+
+## Credits
+
+Made by Aswin Vinod. Built with OpenUI (`@openuidev/react-lang`), Blender 4.5, three.js / React Three
+Fiber, perfect-freehand, Venice (DeepSeek V4.1 Flash, MiniMax M4).

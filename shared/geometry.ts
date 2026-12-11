@@ -1,0 +1,273 @@
+import type { Stroke } from "./plan.ts";
+
+export type Pt = [number, number];
+
+export interface RawStroke {
+  id?: string;
+  points: number[][]; // [x, y] or [x, y, pressure] in canvas pixels (y down)
+}
+
+/**
+ * Converts canvas strokes (pixels, y down) into the plan's drawing frame:
+ * centred on the drawing's bounding box, y up, longest side spanning -1..1.
+ */
+export function normalizeStrokes(raw: RawStroke[]): { strokes: Stroke[]; scale: number } {
+  const clean = raw
+    .map((s, i) => ({
+      id: s.id && /^s\d{1,4}$/.test(s.id) ? s.id : `s${i + 1}`,
+      points: (s.points ?? [])
+        .filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+        .map((p) => [Number(p[0]), Number(p[1])] as Pt),
+    }))
+    .filter((s) => s.points.length > 0);
+  // re-number so ids are compact and unique
+  clean.forEach((s, i) => (s.id = `s${i + 1}`));
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity;
+  for (const s of clean)
+    for (const [x, y] of s.points) {
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+  const w = Math.max(maxX - minX, 1e-6);
+  const h = Math.max(maxY - minY, 1e-6);
+  const scale = 2 / Math.max(w, h);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const strokes = clean.map((s) => ({
+    id: s.id,
+    points: s.points.map(([x, y]) => [round((x - cx) * scale, 4), round(-(y - cy) * scale, 4)] as Pt),
+  }));
+  return { strokes, scale };
+}
+
+export function round(v: number, d = 3): number {
+  const f = 10 ** d;
+  return Math.round(v * f) / f;
+}
+
+/** Ramer–Douglas–Peucker polyline simplification. */
+export function simplify(points: Pt[], tolerance: number): Pt[] {
+  if (points.length <= 2) return points.slice();
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack: [number, number][] = [[0, points.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    const [ax, ay] = points[a]!;
+    const [bx, by] = points[b]!;
+    const dx = bx - ax,
+      dy = by - ay;
+    const len2 = dx * dx + dy * dy || 1e-12;
+    let maxD = -1,
+      idx = -1;
+    for (let i = a + 1; i < b; i++) {
+      const [px, py] = points[i]!;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+      const qx = ax + t * dx - px,
+        qy = ay + t * dy - py;
+      const d = qx * qx + qy * qy;
+      if (d > maxD) {
+        maxD = d;
+        idx = i;
+      }
+    }
+    if (maxD > tolerance * tolerance && idx > 0) {
+      keep[idx] = 1;
+      stack.push([a, idx], [idx, b]);
+    }
+  }
+  return points.filter((_, i) => keep[i]);
+}
+
+/** Simplify until at most maxPoints remain. */
+export function simplifyTo(points: Pt[], maxPoints: number, startTol = 0.004): Pt[] {
+  let tol = startTol;
+  let out = simplify(points, tol);
+  while (out.length > maxPoints && tol < 1) {
+    tol *= 1.6;
+    out = simplify(points, tol);
+  }
+  return out;
+}
+
+export function strokeLength(points: Pt[]): number {
+  let l = 0;
+  for (let i = 1; i < points.length; i++) l += Math.hypot(points[i]![0] - points[i - 1]![0], points[i]![1] - points[i - 1]![1]);
+  return l;
+}
+
+/**
+ * Joins several strokes into one path, greedily attaching the nearest
+ * endpoint (reversing strokes as needed). Used to turn a drawn outline made of
+ * several pen strokes into a closed polygon.
+ */
+export function chainStrokes(paths: Pt[][]): Pt[] {
+  const remaining = paths.filter((p) => p.length > 0).map((p) => p.slice());
+  if (remaining.length === 0) return [];
+  // start with the longest stroke
+  remaining.sort((a, b) => strokeLength(b) - strokeLength(a));
+  const out = remaining.shift()!;
+  while (remaining.length) {
+    const end = out[out.length - 1]!;
+    let best = 0,
+      bestD = Infinity,
+      reverse = false;
+    remaining.forEach((p, i) => {
+      const d0 = dist(end, p[0]!);
+      const d1 = dist(end, p[p.length - 1]!);
+      if (d0 < bestD) {
+        bestD = d0;
+        best = i;
+        reverse = false;
+      }
+      if (d1 < bestD) {
+        bestD = d1;
+        best = i;
+        reverse = true;
+      }
+    });
+    const next = remaining.splice(best, 1)[0]!;
+    out.push(...(reverse ? next.reverse() : next));
+  }
+  return out;
+}
+
+function dist(a: Pt, b: Pt) {
+  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+
+/** Densify a polyline so no segment is longer than maxSeg. */
+export function densify(points: Pt[], maxSeg: number): Pt[] {
+  const out: Pt[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]!;
+    out.push(a);
+    const b = points[i + 1];
+    if (!b) break;
+    const d = dist(a, b);
+    const n = Math.floor(d / maxSeg);
+    for (let k = 1; k <= n; k++) {
+      const t = k / (n + 1);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Silhouette envelope along an axis: for each bin along `along` ("x" or "y"),
+ * the min and max of the other coordinate among all stroke points in the bin.
+ * Empty bins are interpolated. Returns rows of [position, lo, hi].
+ */
+export function envelope(
+  paths: Pt[][],
+  along: "x" | "y",
+  bins = 22,
+  range?: [number, number],
+): [number, number, number][] {
+  const pts = paths.flatMap((p) => densify(p, 0.01));
+  const ai = along === "x" ? 0 : 1;
+  const bi = 1 - ai;
+  let lo = Infinity,
+    hi = -Infinity;
+  for (const p of pts) {
+    lo = Math.min(lo, p[ai]!);
+    hi = Math.max(hi, p[ai]!);
+  }
+  if (range) {
+    lo = Math.max(lo, Math.min(range[0], range[1]));
+    hi = Math.min(hi, Math.max(range[0], range[1]));
+  }
+  if (!(hi > lo)) return [];
+  const rows: ([number, number, number] | null)[] = [];
+  for (let b = 0; b < bins; b++) {
+    const a0 = lo + ((hi - lo) * b) / bins;
+    const a1 = lo + ((hi - lo) * (b + 1)) / bins;
+    let mn = Infinity,
+      mx = -Infinity;
+    for (const p of pts) {
+      if (p[ai]! >= a0 && p[ai]! <= a1) {
+        mn = Math.min(mn, p[bi]!);
+        mx = Math.max(mx, p[bi]!);
+      }
+    }
+    rows.push(Number.isFinite(mn) ? [(a0 + a1) / 2, mn, mx] : null);
+  }
+  // interpolate gaps
+  const known = rows.map((r, i) => (r ? i : -1)).filter((i) => i >= 0);
+  if (known.length === 0) return [];
+  const filled = rows.map((r, i) => {
+    if (r) return r;
+    const prev = [...known].reverse().find((k) => k < i);
+    const next = known.find((k) => k > i);
+    const pos = lo + ((hi - lo) * (i + 0.5)) / bins;
+    if (prev === undefined) return [pos, rows[next!]![1], rows[next!]![2]] as [number, number, number];
+    if (next === undefined) return [pos, rows[prev]![1], rows[prev]![2]] as [number, number, number];
+    const t = (i - prev) / (next - prev);
+    const a = rows[prev]!,
+      b = rows[next]!;
+    return [pos, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] as [number, number, number];
+  });
+  // light smoothing of the extents
+  return filled.map((r, i) => {
+    const a = filled[Math.max(i - 1, 0)]!;
+    const c = filled[Math.min(i + 1, filled.length - 1)]!;
+    return [r[0], (a[1] + 2 * r[1] + c[1]) / 4, (a[2] + 2 * r[2] + c[2]) / 4];
+  });
+}
+
+export function pointInPolygon(p: Pt, poly: Pt[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]!;
+    const [xj, yj] = poly[j]!;
+    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi + 1e-12) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** True when any two non-adjacent edges of the closed polygon cross. */
+export function selfIntersects(poly: Pt[]): boolean {
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i]!,
+      b = poly[(i + 1) % n]!;
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const c = poly[j]!,
+        d = poly[(j + 1) % n]!;
+      if (segmentsCross(a, b, c, d)) return true;
+    }
+  }
+  return false;
+}
+
+function segmentsCross(a: Pt, b: Pt, c: Pt, d: Pt): boolean {
+  const o = (p: Pt, q: Pt, r: Pt) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+  return o(a, b, c) !== o(a, b, d) && o(c, d, a) !== o(c, d, b);
+}
+
+/** Convex hull (monotone chain), counter-clockwise. */
+export function convexHull(points: Pt[]): Pt[] {
+  const pts = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (pts.length < 3) return pts;
+  const cross = (o: Pt, a: Pt, b: Pt) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: Pt[] = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2]!, lower[lower.length - 1]!, p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: Pt[] = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i]!;
+    while (upper.length >= 2 && cross(upper[upper.length - 2]!, upper[upper.length - 1]!, p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
