@@ -895,6 +895,23 @@ export function persist() {
   }, 250);
 }
 
+/** Takes the server's copy of a ready object when its parts differ from the copy this page saved. */
+async function refreshFromServer(saved: SceneObject) {
+  const sig = (parts: SceneObject["parts"]) =>
+    JSON.stringify(parts.map((p) => [p.id, p.glb, p.pivot, p.move, p.rotate, p.scale, p.visible, p.color, p.finish]));
+  try {
+    const res = await api.object(saved.id!);
+    const cur = getObject(saved.key);
+    // gone, or an edit made meanwhile already brought the server's copy
+    if (res.status !== "ready" || !cur || cur.parts !== saved.parts) return;
+    if (sig(cur.parts) === sig(res.manifest.parts)) return;
+    applyManifest(saved.key, res.manifest);
+    persist();
+  } catch {
+    /* offline or removed: keep the copy this page has */
+  }
+}
+
 export async function restoreLocal(): Promise<boolean> {
   let saved: { objects?: SceneObject[] } | null = null;
   try {
@@ -905,6 +922,8 @@ export async function restoreLocal(): Promise<boolean> {
   const objects = (saved?.objects ?? []).filter((o) => o && o.key && Array.isArray(o.rawStrokes));
   if (!objects.length) return false;
   set({ objects: objects.map((o) => ({ ...o, startedAt: performance.now() })), drawOpen: false });
+  // the server may have rebuilt parts since this page saved its copy (a fix run on stored objects, another tab)
+  for (const o of objects) if (o.status === "ready" && o.id) void refreshFromServer(o);
   // reconcile anything that was still generating when the page closed
   for (const o of objects) {
     if (o.status !== "generating") continue;
