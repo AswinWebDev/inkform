@@ -7,7 +7,8 @@ data/
 *.log
 .DS_Store
 
-# Private planning notes: kept on the dev machine, never published
+# Private notes and agent instructions: kept on the dev machine, never published
+CLAUDE.md
 01_HACKATHON_BRIEF.md
 02_APP_IDEA.md
 docs/SUBMISSION.md
