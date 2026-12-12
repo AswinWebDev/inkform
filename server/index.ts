@@ -11,7 +11,7 @@ import { makeReal } from "./llm/real.ts";
 import { editPart, PART_OPS, revert, snapshot, type PartOp } from "./edit.ts";
 import { exportObject, friendlyError, generate, setMaterial, setParams, setStyle, type JobEvent } from "./pipeline.ts";
 import { STYLES, type Style } from "../shared/look.ts";
-import { normalizeStrokes, type RawStroke } from "../shared/geometry.ts";
+import { normalizeStrokes, strokeLabel, type RawStroke } from "../shared/geometry.ts";
 import { cloneObject, createObject, flushAll, getObject, loadScene, manifest, OBJECTS_DIR, saveScene } from "./store.ts";
 
 const app = express();
@@ -62,7 +62,13 @@ function validateStrokes(body: unknown): RawStroke[] | string {
     const pts = (s as { points?: unknown })?.points;
     if (!Array.isArray(pts)) continue;
     points += pts.length;
-    out.push({ id: (s as { id?: string }).id, points: pts.slice(0, 4000) as number[][] });
+    const { id, label, width } = s as { id?: string; label?: unknown; width?: unknown };
+    out.push({
+      id,
+      points: pts.slice(0, 4000) as number[][],
+      ...(strokeLabel(label) ? { label: strokeLabel(label) } : {}),
+      ...(typeof width === "number" && Number.isFinite(width) && width > 0 && width < 10_000 ? { width } : {}),
+    });
   }
   if (points > 60_000) return "That drawing is too detailed.";
   if (out.every((s) => s.points.length < 2)) return "Draw a few lines first.";

@@ -5,6 +5,17 @@ export type Pt = [number, number];
 export interface RawStroke {
   id?: string;
   points: number[][]; // [x, y] or [x, y, pressure] in canvas pixels (y down)
+  /** what the line is ("head", "left arm"): only plain words survive (see strokeLabel) */
+  label?: string;
+  /** a limb's full thickness, canvas pixels */
+  width?: number;
+}
+
+/** A stroke's name as the vision model may read it: letters, spaces and brackets, at most 48 characters. */
+export function strokeLabel(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.trim().replace(/\s+/g, " ").slice(0, 48);
+  return /^[A-Za-z][A-Za-z ()-]*$/.test(t) ? t : undefined;
 }
 
 /**
@@ -18,6 +29,8 @@ export function normalizeStrokes(raw: RawStroke[]): { strokes: Stroke[]; scale: 
       points: (s.points ?? [])
         .filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
         .map((p) => [Number(p[0]), Number(p[1])] as Pt),
+      label: strokeLabel(s.label),
+      width: typeof s.width === "number" && Number.isFinite(s.width) && s.width > 0 ? s.width : undefined,
     }))
     .filter((s) => s.points.length > 0);
   // re-number so ids are compact and unique
@@ -38,9 +51,11 @@ export function normalizeStrokes(raw: RawStroke[]): { strokes: Stroke[]; scale: 
   const scale = 2 / Math.max(w, h);
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const strokes = clean.map((s) => ({
+  const strokes: Stroke[] = clean.map((s) => ({
     id: s.id,
     points: s.points.map(([x, y]) => [round((x - cx) * scale, 4), round(-(y - cy) * scale, 4)] as Pt),
+    ...(s.label ? { label: s.label } : {}),
+    ...(s.width ? { width: round(Math.min(s.width * scale, 2), 4) } : {}),
   }));
   return { strokes, scale };
 }
@@ -162,8 +177,10 @@ export function densify(points: Pt[], maxSeg: number): Pt[] {
 
 /**
  * Silhouette envelope along an axis: for each bin along `along` ("x" or "y"),
- * the min and max of the other coordinate among all stroke points in the bin.
- * Empty bins are interpolated. Returns rows of [position, lo, hi].
+ * the min and max of the other coordinate over every piece of the strokes that
+ * passes through the bin (segments are clipped to it, so a small shape with steep
+ * sides still has both of its sides in every bin). Empty bins are interpolated.
+ * Returns rows of [position, lo, hi].
  */
 export function envelope(
   paths: Pt[][],
@@ -171,15 +188,15 @@ export function envelope(
   bins = 22,
   range?: [number, number],
 ): [number, number, number][] {
-  const pts = paths.flatMap((p) => densify(p, 0.01));
   const ai = along === "x" ? 0 : 1;
   const bi = 1 - ai;
   let lo = Infinity,
     hi = -Infinity;
-  for (const p of pts) {
-    lo = Math.min(lo, p[ai]!);
-    hi = Math.max(hi, p[ai]!);
-  }
+  for (const path of paths)
+    for (const p of path) {
+      lo = Math.min(lo, p[ai]!);
+      hi = Math.max(hi, p[ai]!);
+    }
   if (range) {
     lo = Math.max(lo, Math.min(range[0], range[1]));
     hi = Math.min(hi, Math.max(range[0], range[1]));
@@ -191,10 +208,34 @@ export function envelope(
     const a1 = lo + ((hi - lo) * (b + 1)) / bins;
     let mn = Infinity,
       mx = -Infinity;
-    for (const p of pts) {
-      if (p[ai]! >= a0 && p[ai]! <= a1) {
-        mn = Math.min(mn, p[bi]!);
-        mx = Math.max(mx, p[bi]!);
+    const take = (v: number) => {
+      mn = Math.min(mn, v);
+      mx = Math.max(mx, v);
+    };
+    for (const path of paths) {
+      if (path.length === 1) {
+        const p = path[0]!;
+        if (p[ai]! >= a0 && p[ai]! <= a1) take(p[bi]!);
+        continue;
+      }
+      for (let i = 1; i < path.length; i++) {
+        const p = path[i - 1]!;
+        const q = path[i]!;
+        const pa = p[ai]!;
+        const qa = q[ai]!;
+        if (Math.max(pa, qa) < a0 || Math.min(pa, qa) > a1) continue;
+        if (pa === qa) {
+          take(p[bi]!);
+          take(q[bi]!);
+          continue;
+        }
+        // the part of the segment inside the bin
+        const t0 = (a0 - pa) / (qa - pa);
+        const t1 = (a1 - pa) / (qa - pa);
+        const ta = Math.max(0, Math.min(t0, t1));
+        const tb = Math.min(1, Math.max(t0, t1));
+        take(p[bi]! + (q[bi]! - p[bi]!) * ta);
+        take(p[bi]! + (q[bi]! - p[bi]!) * tb);
       }
     }
     rows.push(Number.isFinite(mn) ? [(a0 + a1) / 2, mn, mx] : null);

@@ -17,6 +17,7 @@ import { cleanOutline, cleanStroke, closeNearLoop } from "../../shared/cleanup.t
 import { normalizePart, normalizePlan, slug, softenShapes } from "./normalize.ts";
 import { layoutRecipes, splitBundles } from "./layout.ts";
 import { defaultValues } from "./resolve.ts";
+import { fitFigure, isFigure } from "./figure.ts";
 import { touchParents } from "./touch.ts";
 
 type Obj = Record<string, unknown>;
@@ -774,6 +775,9 @@ export function compileRecipes(raw: unknown, strokes: Stroke[], opts: CompileOpt
     recipes.push(rc);
   });
   for (const rc of recipes) if (rc.on && (!seen.has(rc.on) || rc.on === rc.id)) rc.on = undefined;
+  // a figure from a photo: clothes on the torso hug it instead of the depth the model guessed
+  const figure = isFigure(strokes);
+  if (figure) for (const id of fitFigure(recipes, strokes)) warn(`figure: ${id} fitted to the torso`);
   // "Legs" drawn with four separate strokes become four legs
   const split = splitBundles(recipes, sm, (a, b) => !!twinLineTube(a, b), (ids) => outlineGroups(ids, sm));
   recipes.splice(0, recipes.length, ...split.recipes);
@@ -804,7 +808,8 @@ export function compileRecipes(raw: unknown, strokes: Stroke[], opts: CompileOpt
     parts: f.parts.flatMap((id) => split.renamed.get(id) ?? [id]).filter((id) => ids.has(id)),
   }));
   let ambiguity: Ambiguity | null = header.ambiguity ?? null;
-  if (ambiguity && ambiguity.options.length < 2) ambiguity = null;
+  // a figure's parts come from the photo's joints: nothing to ask
+  if ((ambiguity && ambiguity.options.length < 2) || figure) ambiguity = null;
   if (!parts.length) warn("no usable parts");
   const plan: Plan = { ...header, clean, features, ambiguity, params, parts };
   // invented pieces left hanging in the air (a neck under a heart) move until they meet their parent

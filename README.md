@@ -74,6 +74,17 @@ tails wag, and the whole object can fly, float, swim or hop.
   photo goes to the vision model as a third image for what it is, its colours and depth
   (`server/photo.ts` checks it: JPEG/PNG only, size and pixel limits). The photo is never kept in
   localStorage.
+- **People and characters from a photo.** Colour patches don't line up with body parts (a hat, a face and
+  a shirt merge into one outline), so when you pick a person, toy or character, a pose detector runs in the
+  browser (MediaPipe Pose Landmarker, loaded only on the first pick, served by the app itself:
+  `src/draw/photo/pose.ts`). Its 33 joints become one named stroke per body part (`src/draw/photo/figure.ts`):
+  head, torso, neck, arms and legs along their bones with thicknesses measured across the silhouette (from
+  the free side, since neighbouring limbs merge), hands, feet reaching up to the ankles, tall boots where
+  the shin changes colour, and a brimmed hat as a flat brim and a head-wide crown. "Build as a figure" in
+  the pick card turns it off. The names and thicknesses travel with the strokes (`strokeLabel` keeps only
+  plain words), the planner builds one part per named stroke and dresses the figure from the photo (vest,
+  belt, face, badge), and the compiler fits clothes on the torso to its real depth
+  (`server/plan/figure.ts`). Every body part keeps its own controls in the OpenUI panel.
 
 ## Add to it
 
@@ -233,9 +244,14 @@ scripts/        Smoke tests, evaluation, fixture generator
   which joins them but may not be where a person would put them).
 - Photo picking is colour-based: an item whose colour matches its background, or a busy background, may
   need a tighter box or a touch-up with the eraser; lighting can give a round body a slight waist.
+- Figures from photos are toy-like: simple parts in the photo's colours, standing as in the photo. The pose
+  detector expects a person-like figure standing or walking; it misses some statues and stylised characters,
+  and then the pick falls back to colour outlines. Faces are painted dots, not likenesses.
 - Animations are exported in GLB only (USDZ, OBJ and STL are static).
 
 ## Credits
 
 Made by Aswin Vinod. Built with OpenUI (`@openuidev/react-lang`), Blender 4.5, three.js / React Three
-Fiber, perfect-freehand, Venice (DeepSeek V4.1 Flash, MiniMax M4).
+Fiber, perfect-freehand, Venice (DeepSeek V4.1 Flash, MiniMax M4), and Google's MediaPipe Tasks Vision
+(`@mediapipe/tasks-vision`, Apache-2.0) with its Pose Landmarker model (`public/models/pose_landmarker_full.task`,
+from Google's MediaPipe model storage; see its model card for terms).

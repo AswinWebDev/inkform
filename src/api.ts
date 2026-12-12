@@ -82,7 +82,7 @@ export interface ParamResponse {
 }
 
 export const api = {
-  generate: (strokes: { id: string; points: number[][] }[], hint?: string, photo?: string, signal?: AbortSignal) =>
+  generate: (strokes: { id: string; points: number[][]; label?: string; width?: number }[], hint?: string, photo?: string, signal?: AbortSignal) =>
     streamEvents("/api/objects", { strokes, hint, ...(photo ? { photo } : {}) }, signal),
   object: (id: string) => getJson<{ status: string; error?: string; manifest: ObjectManifest; structureRev: number }>(`/api/objects/${id}`),
   params: (id: string, values: Record<string, number>, seq: number) => postJson<ParamResponse>(`/api/objects/${id}/params`, { values, seq }),

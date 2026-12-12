@@ -4,7 +4,8 @@ import { normalizeStrokes } from "../../shared/geometry.ts";
 import { addDrawing, closeDraw, generate, getObject, useStore, type RawStroke } from "../state/store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ScrollRow } from "../ui/ScrollRow.tsx";
-import { fitImage, padToImage, segmentItem, type Rect, type Segment } from "./photo/segment.ts";
+import type { FigureStroke } from "./photo/figure.ts";
+import { fitImage, padToImage, segmentItem, type Pt as ImgPt, type Rect, type Segment } from "./photo/segment.ts";
 import { dragBox, polygonPoints, SHAPE_TOOLS, shapePoints, translatePoints, type Pt, type ShapeTool } from "./shapes.ts";
 
 type Tool = "pen" | "eraser" | "move" | "pick" | ShapeTool;
@@ -26,11 +27,24 @@ interface Photo {
   opacity: number;
   visible: boolean;
 }
+/** Loads the pose detector ahead of the first pick (a few MB, fetched once from this app). */
+function warmPose() {
+  void import("./photo/pose.ts").then((m) => m.warmPose()).catch(() => {});
+}
+
 /** what was picked out of the photo, waiting for "Use it" */
 interface Pick {
   seg: Segment;
   /** the dragged box, image pixels */
   box: Rect;
+  /** a person or character found there: one stroke per body part (undefined while looking) */
+  figure?: FigureStroke[] | null;
+}
+
+/** The lines a pick adds to the drawing (image pixels), with names for a figure's body parts. */
+function pickLoops(pick: Pick, withInner: boolean, asFigure: boolean): { points: ImgPt[]; closed: boolean; label?: string; width?: number }[] {
+  if (asFigure && pick.figure) return pick.figure;
+  return [...(pick.seg.pieces ?? [pick.seg.outline]), ...pick.seg.holes, ...(withInner ? pick.seg.inner : [])].map((points) => ({ points, closed: true }));
 }
 
 // the photo survives closing and reopening the pad (memory only, never localStorage)
@@ -166,6 +180,7 @@ export function DrawPad() {
   const [crop, setCrop] = useState<string | null>(() => (drawFor?.addTo ? null : keptCrop));
   const [pick, setPick] = useState<Pick | null>(null);
   const [withInner, setWithInner] = useState(false);
+  const [asFigure, setAsFigure] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const editing = !!drawFor?.replaceKey;
   const penSize = Math.max(3.2, Math.min(size[0], size[1]) / 150);
@@ -252,15 +267,14 @@ export function DrawPad() {
         ctx.save();
         ctx.strokeStyle = "#ff5a36";
         ctx.lineWidth = Math.max(2, penSize * 0.7);
-        const loops = [...(pick.seg.pieces ?? [pick.seg.outline]), ...pick.seg.holes, ...(withInner ? pick.seg.inner : [])];
-        for (const loop of loops) {
-          const pts = loop.map(imgToPad);
-          ctx.stroke(linePath([...pts, pts[0]!]));
+        for (const loop of pickLoops(pick, withInner, asFigure)) {
+          const pts = loop.points.map(imgToPad);
+          ctx.stroke(linePath(loop.closed ? [...pts, pts[0]!] : pts));
         }
         ctx.restore();
       }
     },
-    [size, penSize, underlay, toPad, photo, place, corners, pick, withInner, imgToPad],
+    [size, penSize, underlay, toPad, photo, place, corners, pick, withInner, asFigure, imgToPad],
   );
 
   useEffect(() => {
@@ -308,6 +322,7 @@ export function DrawPad() {
   const choose = (t: Tool) => {
     if (t !== "polygon" && corners.length) finishPolygon();
     if (t !== "pick") setPick(null);
+    else warmPose();
     setTool(t);
   };
 
@@ -326,14 +341,29 @@ export function DrawPad() {
     }
     setNotice(null);
     setPick({ seg, box });
+    // a person or character: their joints give one stroke per body part (head, arms, legs, ...)
+    const canvasNow = photo.canvas;
+    void import("./photo/pose.ts")
+      .then(({ findFigure }) => findFigure(canvasNow, box, seg.mask))
+      .catch((err) => {
+        console.warn("[pose]", err);
+        return null;
+      })
+      .then((figure) => setPick((p) => (p && p.box === box ? { ...p, figure } : p)));
   };
 
   const usePick = () => {
     if (!pick || !photo) return;
-    const loops = [...(pick.seg.pieces ?? [pick.seg.outline]), ...pick.seg.holes, ...(withInner ? pick.seg.inner : [])];
-    const added = loops.map((loop) => {
-      const pts = loop.map(imgToPad);
-      return { id: newId(), points: [...pts, pts[0]!].map(([x, y]) => [x, y, 0.5]) };
+    // image pixels -> pad pixels, for a limb's thickness
+    const k = place ? place.w / photo.width : 1;
+    const added: RawStroke[] = pickLoops(pick, withInner, asFigure).map((loop) => {
+      const pts = loop.points.map(imgToPad);
+      return {
+        id: newId(),
+        points: (loop.closed ? [...pts, pts[0]!] : pts).map(([x, y]) => [x, y, 0.5]),
+        ...(loop.label ? { label: loop.label } : {}),
+        ...(loop.width ? { width: Math.round(loop.width * k * 10) / 10 } : {}),
+      };
     });
     commit([...strokes, ...added], strokes);
     setCrop(cropJpeg(photo, pick.box) || null);
@@ -502,6 +532,7 @@ export function DrawPad() {
       setCrop(null);
       setNotice("Drag a box around the thing you want to make 3D.");
       setTool("pick");
+      warmPose();
     } catch {
       setNotice("I couldn't open that photo.");
     }
@@ -596,7 +627,13 @@ export function DrawPad() {
     }
     const replaceKey = drawFor?.replaceKey;
     void generate(
-      strokes.map((s, i) => ({ id: `s${i + 1}`, points: s.points, ...(s.shape ? { shape: s.shape } : {}) })),
+      strokes.map((s, i) => ({
+        id: `s${i + 1}`,
+        points: s.points,
+        ...(s.shape ? { shape: s.shape } : {}),
+        ...(s.label ? { label: s.label } : {}),
+        ...(s.width ? { width: s.width } : {}),
+      })),
       size,
       { replaceKey, hint: drawFor?.hint, photo: crop ?? undefined },
     );
@@ -697,7 +734,14 @@ export function DrawPad() {
           {pick ? (
             <div className="pad-pick-card" role="dialog" aria-label="Picked item">
               <strong>Found it</strong>
-              {pick.seg.inner.length ? (
+              {pick.figure === undefined ? (
+                <span className="pad-pick-note">Looking for a person or character…</span>
+              ) : pick.figure ? (
+                <label title="Builds a head, body, arms, legs and hat from the joints found in the photo">
+                  <input type="checkbox" checked={asFigure} onChange={(e) => setAsFigure(e.target.checked)} /> Build as a figure ({pick.figure.length} parts)
+                </label>
+              ) : null}
+              {pick.seg.inner.length && !(asFigure && pick.figure) ? (
                 <label>
                   <input type="checkbox" checked={withInner} onChange={(e) => setWithInner(e.target.checked)} /> Inner shapes ({pick.seg.inner.length})
                 </label>

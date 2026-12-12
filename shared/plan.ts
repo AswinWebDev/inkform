@@ -258,4 +258,8 @@ export interface Stroke {
   id: string;
   /** normalized drawing coordinates, y up, longest side spans -1..1 */
   points: [number, number][];
+  /** what the line is, when the app knows (a body part found by the photo picker's pose detector) */
+  label?: string;
+  /** a limb's full thickness, drawing units */
+  width?: number;
 }

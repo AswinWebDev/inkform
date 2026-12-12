@@ -400,6 +400,10 @@ button:disabled {
   gap: 6px;
   color: var(--ink-2);
 }
+.pad-pick-note {
+  color: var(--muted);
+  font-size: 13px;
+}
 .pad-empty-sub {
   font-size: 13px;
   opacity: 0.8;

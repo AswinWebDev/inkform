@@ -10,6 +10,7 @@ import { env } from "../env.ts";
 import { round, simplifyTo, type Pt } from "../../shared/geometry.ts";
 import { renderSketch } from "../sketch/raster.ts";
 import { compileRecipe, compileRecipes, newBBoxCache } from "../plan/compile.ts";
+import { isFigure } from "../plan/figure.ts";
 import { normalizePlan } from "../plan/normalize.ts";
 import { chatStream, type VeniceParameters } from "./venice.ts";
 import { extractJson, parseStreaming } from "./json.ts";
@@ -26,7 +27,11 @@ export function strokeSummary(strokes: Stroke[]): string {
       const closed = Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.08 && s.points.length > 8;
       const bbox = `x ${round(Math.min(...xs), 2)}..${round(Math.max(...xs), 2)}, y ${round(Math.min(...ys), 2)}..${round(Math.max(...ys), 2)}`;
       const poly = pts.map(([x, y]) => `${round(x, 2)},${round(y, 2)}`).join(" ");
-      return `${s.id}${closed ? " closed" : " open"} [${bbox}]: ${poly}`;
+      const name = s.label ? ` "${s.label}"` : "";
+      const radius = s.width ? ` radius ${round(s.width / 2, 3)}` : "";
+      // a figure's torso is built 0.55 times as deep as it is wide: clothes over it need that number
+      const depth = s.label === "torso" ? ` depth ${round((Math.max(...xs) - Math.min(...xs)) * 0.55, 3)}` : "";
+      return `${s.id}${name}${closed ? " closed" : " open"}${radius}${depth} [${bbox}]: ${poly}`;
     })
     .join("\n");
 }
@@ -85,7 +90,7 @@ async function planWith(model: string, req: PlanRequest): Promise<void> {
             imagePart(clean),
             imagePart(grid),
             ...(req.photo ? [imagePart(req.photo.data, req.photo.mime)] : []),
-            { type: "text", text: plannerUserText(strokeSummary(req.strokes), req.hint, !!req.photo) },
+            { type: "text", text: plannerUserText(strokeSummary(req.strokes), req.hint, !!req.photo, isFigure(req.strokes)) },
           ],
         },
       ],
@@ -110,7 +115,9 @@ async function planWith(model: string, req: PlanRequest): Promise<void> {
       headerSent = true;
       const { plan } = normalizePlan({ ...obj, params: [], parts: [] });
       bboxes.view = plan.view;
-      req.onEvent({ type: "header", subject: plan.subject, title: plan.title, view: plan.view, features: plan.features, ambiguity: plan.ambiguity });
+      // a figure picked from a photo has nothing to ask about (see compileRecipes)
+      const ambiguity = isFigure(req.strokes) ? null : plan.ambiguity;
+      req.onEvent({ type: "header", subject: plan.subject, title: plan.title, view: plan.view, features: plan.features, ambiguity });
     }
     if (hasParts) {
       const parts = obj.parts as unknown[];

@@ -12,6 +12,10 @@ export interface RawStroke {
   points: number[][];
   /** made with a shape tool (drawn crisp in the pad); the server sees ordinary points */
   shape?: string;
+  /** what a line picked from a photo of a person is ("head", "left arm"); the vision model reads it */
+  label?: string;
+  /** a picked limb's thickness, pad pixels */
+  width?: number;
 }
 
 /** Photos an object was picked from (JPEG data URLs), kept in memory only, never in localStorage. */
@@ -265,7 +269,7 @@ export async function generate(rawStrokes: RawStroke[], padSize: [number, number
   set({ selection: null, drawOpen: false, drawFor: null });
   requestFocus(key);
   try {
-    for await (const e of api.generate(rawStrokes.map((s) => ({ id: s.id, points: s.points })), opts.hint, photo)) {
+    for await (const e of api.generate(rawStrokes.map((s) => ({ id: s.id, points: s.points, ...(s.label ? { label: s.label } : {}), ...(s.width ? { width: s.width } : {}) })), opts.hint, photo)) {
       handleEvent(key, e);
     }
     const o = getObject(key);

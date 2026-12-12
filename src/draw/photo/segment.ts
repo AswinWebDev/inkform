@@ -36,6 +36,19 @@ export interface Segment {
   inner: Pt[][];
   /** share of the box the item covers (0..1) */
   coverage: number;
+  /** the item's filled mask on the work grid, for measuring widths (a figure's limbs) */
+  mask?: ItemMask;
+}
+
+/** A coarse mask: cell (gx, gy) covers image pixels from x0 + gx*sx, y0 + gy*sy. */
+export interface ItemMask {
+  w: number;
+  h: number;
+  data: Uint8Array;
+  x0: number;
+  y0: number;
+  sx: number;
+  sy: number;
 }
 
 const WORK = 220;
@@ -339,7 +352,7 @@ function rdp(pts: Pt[], eps: number): Pt[] {
 }
 
 /** One round of Chaikin corner cutting (closed), softening pixel steps. */
-function chaikin(pts: Pt[]): Pt[] {
+export function chaikin(pts: Pt[]): Pt[] {
   if (pts.length < 3) return pts;
   const out: Pt[] = [];
   for (let i = 0; i < pts.length; i++) {
@@ -601,7 +614,8 @@ export function segmentItem(
       inner.push(...found.slice(0, 12).map((f) => f.pts));
     }
   }
-  return { outline, ...(pieces ? { pieces } : {}), holes, inner, coverage: Math.min(1, area / boxArea) };
+  const itemMask: ItemMask = { w, h, data: item, x0: rx, y0: ry, sx, sy };
+  return { outline, ...(pieces ? { pieces } : {}), holes, inner, coverage: Math.min(1, area / boxArea), mask: itemMask };
 }
 
 /** Maps a pad-space rectangle onto the image drawn at `place` (pad pixels). */

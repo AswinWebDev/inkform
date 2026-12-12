@@ -189,15 +189,48 @@ OUTPUT: one JSON object, nothing else, keys in this order:
 {"subject":"what it is","title":"2-4 word name","view":"side|front|top|three_quarter",
  "features":[{"text":"...","parts":["..."]}],"ambiguity":null,"parts":[...]}`;
 
-export function plannerUserText(strokeSummary: string, hint?: string, photo = false): string {
+/** Extra rules when the photo picker found a person or character and named its strokes by body part. */
+export const FIGURE_RULES = `FIGURE: the named strokes ("torso", "head", "left arm", ...) were placed by a pose detector on the photo: it
+found a person, character or toy figure. Build it as a figure: one part per named stroke, made from that stroke.
+- "torso": body, "axis":"y", "depth":0.55. It comes first; every other part hangs off it.
+- "head": ball, "depth":0.95, "on":"torso".
+- "neck", "left arm", "right arm", "left leg", "right leg": tube along the stroke, "thickness" = the radius
+  listed for that stroke, "on":"torso".
+- hands: ball, "on" their arm. Feet: ball, "depth":1.4, "z" = the leg's radius (a shoe reaches toward the
+  viewer), "on" their leg.
+- "left boot", "right boot": tube along the stroke, "thickness" = its listed radius, "on" its leg, the colour
+  the photo shows there (boots, socks, leg warmers); the foot below takes the same colour when it is a boot.
+- "hat crown": round, "on":"head". "hat brim": round (it revolves into a flat disc), "on" the crown, same colour.
+- "on top of the head (hat or hair)": what the photo shows there: a cap or helmet is round, hair is puff;
+  "on":"head". Leave the stroke out if the photo shows only the top of a bare head.
+- Both sides are drawn: no "mirror". Parts sit at z=0 unless the photo shows them in front or behind.
+- Colours from the photo: the torso and arms take the colour of the top the figure wears (shirt, jacket,
+  dress); skin colour only where the photo shows bare skin (the head, the hands). Trousers on the legs, shoes on
+  the feet.
+Then add what the photo shows that no stroke covers, as custom parts with "on" and shapes that hug the named
+strokes' coordinates:
+- clothes over a body part: a vest or jacket wraps the torso: "inflate" shapes in "XY" a little bigger than the
+  torso stroke, "depth" = 1.3 × the torso's listed depth, "offset" 0, so they cover it all round (an open vest:
+  two panels, one each side of the chest, leaving the shirt showing between them). A belt: a box at the bottom of
+  the torso, "size" [1.05 × the torso's width there, 0.05, 1.15 × the torso's listed depth], "round" 0.02. A scarf
+  or neckerchief: a torus around the neck, radius 1.4 × the neck's. Never repeat what a stroke already builds
+  (the arms already are the sleeves). Boots that have no stroke: a tube over the lower part of the leg stroke, from the ankle up
+  to the boot's top in the photo, radius 1.3 × the leg's, same colour as the foot.
+- the face as ONE custom part "on":"head" with "stick":"surface", painted like a toy's: two small dark oval eyes
+  (each about a tenth of the head's width), thin eyebrows and a mouth, all on the front of the head (z > 0) where
+  the photo shows them. Badges, buttons and patterns also stick to their part's surface.
+Everything here comes from the photo, so "ambiguity" is null.`;
+
+export function plannerUserText(strokeSummary: string, hint?: string, photo = false, figure = false): string {
   return [
     "Image 1 is the drawing as the person sees it. Image 2 is the same drawing with the coordinate grid",
     "(drawing units) and each stroke coloured and labelled with its id.",
     photo
       ? "Image 3 is a photo of the real thing: the outline (and any inner shapes) were picked from it. Use it to know what it is, its real colours, materials and how deep it is; the strokes still define the silhouette and where each part is."
       : "",
+    figure ? `\n${FIGURE_RULES}` : "",
     "",
-    "Stroke data (simplified polylines in drawing units, x then y):",
+    "Stroke data (simplified polylines in drawing units, x then y; a name in quotes says what the stroke is):",
     strokeSummary,
     hint ? `\nThe person clarified: ${hint}` : "",
     "\nWrite the JSON now.",

@@ -17,6 +17,7 @@ import { planSketch, type Usage } from "./llm/planner.ts";
 import { chooseLook, heuristicLook } from "./llm/look.ts";
 import { reviewReading } from "./llm/review.ts";
 import { paramUsage, planTransforms, resolvePart, sanitizeValues, strokeMap } from "./plan/resolve.ts";
+import { isFigure } from "./plan/figure.ts";
 import { shouldStick, stickPayload, withStuckChildren } from "./plan/stick.ts";
 import { manifest, objectDir, partManifest, save, type StoredObject } from "./store.ts";
 
@@ -228,8 +229,9 @@ export async function generate(obj: StoredObject, { emit }: GenerateOptions): Pr
     save(obj);
     emit({ type: "status", stage: "ready", message: "Ready — tap any part" });
     emit({ type: "manifest", manifest: manifest(obj), stats: obj.stats });
-    // second opinion on the reading, while the person already explores the model
-    if (!obj.hint) {
+    // second opinion on the reading, while the person already explores the model (a figure picked from a
+    // photo was read from its joints: nothing to second-guess)
+    if (!obj.hint && !isFigure(obj.strokes)) {
       const ambiguity = await reviewReading(obj);
       if (ambiguity) {
         obj.plan.ambiguity = ambiguity;
