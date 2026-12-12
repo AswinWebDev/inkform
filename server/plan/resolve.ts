@@ -10,6 +10,7 @@ import {
   chainStrokes,
   convexHull,
   envelope,
+  innerProfile,
   selfIntersects,
   simplifyTo,
   uniformTaper,
@@ -361,6 +362,17 @@ function resolveShape(s: Shape, E: Evaluator, strokes: Map<string, Pt[]>): Recor
         });
       }
       if (!profile || profile.length < 2) return null;
+      // a fill (coffee in a mug): the solid inside this surface, kept off its walls and
+      // between two heights; the numbers are clamped here like every other
+      if (s.inner !== undefined || s.clip !== undefined) {
+        const inner = E.n(s.inner, 0, 0, 1);
+        const clip = s.clip ? E.v2(s.clip, [-COORD, COORD]) : undefined;
+        const lo = clip ? Math.min(clip[0], clip[1]) : undefined;
+        const hi = clip ? Math.max(clip[0], clip[1]) : undefined;
+        profile = innerProfile(profile, inner, lo, hi);
+        if (profile.length < 2) return null;
+        return { type: "lathe", axis: ax, center, profile, wall: 0, smooth: false };
+      }
       return {
         type: "lathe",
         axis: ax,
@@ -428,6 +440,12 @@ function resolveShape(s: Shape, E: Evaluator, strokes: Map<string, Pt[]>): Recor
     }
   }
   return null;
+}
+
+/** Shapes with every number evaluated (for the compiler's own measurements; nothing is built). */
+export function resolveShapes(shapes: Shape[], strokes: Map<string, Pt[]>, values: Record<string, number> = {}): Record<string, unknown>[] {
+  const E = new Evaluator(values);
+  return shapes.map((s) => resolveShape(s, E, strokes)).filter((s): s is Record<string, unknown> => !!s);
 }
 
 export function strokeMap(strokes: Stroke[]): Map<string, Pt[]> {

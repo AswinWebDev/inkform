@@ -358,7 +358,9 @@ export function select(key: string, partIds: string[]) {
 export async function setGizmo(key: string, partId: string, mode: State["gizmo"]) {
   const o = getObject(key);
   if (!o?.id) return;
-  if (mode && !o.params.some((p) => p.id === `${partId}__ux`)) {
+  // a fill (coffee in a mug) moves with its container and has no handle controls of its own
+  const follows = !!o.parts.find((p) => p.id === partId)?.xf?.follow;
+  if (mode && !follows && !o.params.some((p) => p.id === `${partId}__ux`)) {
     try {
       const res = await api.partEdit(o.id, partId, "gizmo");
       applyManifest(key, res.manifest);

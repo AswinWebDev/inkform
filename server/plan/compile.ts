@@ -11,14 +11,15 @@
  * because they are wired here rather than by the model.
  */
 import { CONTROL_DEFAULT_LABELS, MAKES, RECIPE_CONTROLS, type Make, type Recipe, type RecipeFit } from "../../shared/recipe.ts";
-import type { Ambiguity, Feature, Num, Param, Part, Plan, Shape, Stroke, Vec3 } from "../../shared/plan.ts";
+import type { Ambiguity, ArraySpec, Feature, Num, Param, Part, Plan, Shape, Stroke, Vec3 } from "../../shared/plan.ts";
 import { chainStrokes, envelope, strokeLength, uniformTaper, type Pt } from "../../shared/geometry.ts";
 import { cleanOutline, cleanStroke, closeNearLoop } from "../../shared/cleanup.ts";
 import { normalizePart, normalizePlan, slug, softenShapes } from "./normalize.ts";
 import { layoutRecipes, splitBundles } from "./layout.ts";
-import { defaultValues } from "./resolve.ts";
+import { defaultValues, resolveShapes } from "./resolve.ts";
 import { fitFigure, isFigure } from "./figure.ts";
 import { touchParents } from "./touch.ts";
+import { findVessel, fitFill, hollowCut, isFillRecipe, modelExtent, vesselOf, vesselShapeIndex, VESSEL_WALL, type FittedFill, type Vessel } from "./fill.ts";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -59,6 +60,8 @@ type SurfaceFn = (x: number, y: number) => number | null;
 
 export interface CompileContext extends Map<string, BBox> {
   surfaces?: Map<string, SurfaceFn>;
+  /** parts that can hold a fill (cups, bowls, pots), for fills compiled after them */
+  vessels?: Map<string, Vessel>;
   view?: string;
   /** build from cleaned-up strokes (default) or the exact hand-drawn ones */
   clean?: boolean;
@@ -491,6 +494,9 @@ function compileOne(
   let scale: Vec3 | undefined;
   let rotate: Vec3 | undefined;
   let move: Vec3 | undefined;
+  let cut: Shape[] | undefined;
+  /** a fill fitted inside its container (coffee in a mug) */
+  let filled: FittedFill | null = null;
   let smooth = 0;
   const anchorPivot = (a: Recipe["anchor"] | undefined, fallback: NonNullable<Recipe["anchor"]>): Vec3 => {
     switch (a ?? fallback) {
@@ -665,6 +671,9 @@ function compileOne(
     case "box": {
       const d = rc.depth ?? Math.min(bb.w, bb.h);
       shapes.push({ type: "box", center: [r3(bb.cx), r3(bb.cy), r3(z)], size: [r3(Math.max(bb.w, 0.01)), r3(Math.max(bb.h, 0.01)), r3(Math.max(d, 0.01))], round: r3(Math.min(bb.w, bb.h, d) * 0.06) });
+      // a hollow box (a planter, a sandbox, a tank) is open at the top
+      const opening = rc.hollow ? hollowCut(shapes[0] as Record<string, unknown>) : null;
+      if (opening) cut = [opening];
       pivot = anchorPivot(rc.anchor, "bottom");
       params.push(
         control(pid, "width", rc, "factor", 1, 0.4, 2.2),
@@ -679,7 +688,31 @@ function compileOne(
         warn(`${pid}: custom part without shapes`);
         return null;
       }
+      // coffee in a mug, soil in a pot: the container's own inside, up to a fill level
+      filled = fillFor(rc, strokes, bboxes);
+      if (filled) {
+        shapes.push(...filled.shapes);
+        if (filled.pivot) pivot = filled.pivot;
+        const level = control(pid, "fill", rc, "factor", filled.level, 0.05, 1);
+        // the model may have named it ("Coffee level"); "Size" never fits a fill
+        const named = rc.labels?.fill ?? Object.values(rc.labels ?? {}).find((l) => /level|fill|full|depth/i.test(l));
+        if (named) level.label = named;
+        level.description = `How full the ${filled.containerName ?? "container"} is: from the bottom up to the rim`;
+        params.push(level);
+        break;
+      }
       shapes.push(...rc.shapes);
+      if (rc.hollow) {
+        // an invented container (a glass, a tub) opens at the top so what fills it shows
+        const resolved = resolveShapes(rc.shapes, strokes);
+        const i = resolved.length === rc.shapes.length ? vesselShapeIndex(resolved) : -1;
+        const main = resolved[i];
+        if (main?.type === "lathe") shapes[i] = { ...(shapes[i] as Extract<Shape, { type: "lathe" }>), wall: Math.max(Number(main.wall) || 0, VESSEL_WALL) };
+        else if (main) {
+          const opening = hollowCut(main);
+          if (opening) cut = [opening];
+        }
+      }
       pivot = shapeCenter(rc.shapes);
       params.push(control(pid, "size", rc, "factor", 1, 0.4, 2.2));
       scale = [P("size"), P("size"), P("size")];
@@ -690,17 +723,22 @@ function compileOne(
     warn(`${pid}: produced no shapes`);
     return null;
   }
+  const fill = filled as FittedFill | null;
+  if (fill) rc.on = fill.on;
   const part: Part = {
     id: pid,
     name: rc.name,
     role: rc.role,
     shapes,
-    mirror: rc.mirror ?? null,
-    array: rc.array
-      ? rc.array.mode === "linear"
-        ? { mode: "linear", count: rc.array.count, step: rc.array.step ?? [0.2, 0, 0] }
-        : { mode: "radial", count: rc.array.count, axis: rc.array.axis ?? "y", center: rc.array.center ?? [pivot[0], pivot[1], pivot[2]], angle: 360 }
-      : null,
+    ...(cut ? { cut } : {}),
+    mirror: fill ? fill.mirror ?? null : rc.mirror ?? null,
+    array: fill
+      ? ((fill.array ? structuredClone(fill.array) : null) as ArraySpec | null)
+      : rc.array
+        ? rc.array.mode === "linear"
+          ? { mode: "linear", count: rc.array.count, step: rc.array.step ?? [0.2, 0, 0] }
+          : { mode: "radial", count: rc.array.count, axis: rc.array.axis ?? "y", center: rc.array.center ?? [pivot[0], pivot[1], pivot[2]], angle: 360 }
+        : null,
     smooth,
     color: rc.color,
     finish: rc.finish,
@@ -709,9 +747,23 @@ function compileOne(
     rotate,
     scale,
     on: rc.on,
-    ...(rc.stick ? { stick: rc.stick } : {}),
+    ...(rc.stick && !fill ? { stick: rc.stick } : {}),
+    // a fill moves, turns and sizes exactly with its container, so it stays inside
+    ...(fill ? { follow: "parent" as const } : {}),
   };
+  // what this part can hold, for fills compiled after it
+  const vessel = fill ? null : vesselOf(rc, part, strokes, bboxes.view);
+  if (vessel) (bboxes.vessels ??= new Map()).set(pid, vessel);
+  else bboxes.vessels?.delete(pid);
   return { part, params };
+}
+
+/** A fill recipe fitted inside the container it belongs to (compiled earlier), or null. */
+function fillFor(rc: Recipe, strokes: Map<string, Pt[]>, ctx: CompileContext): FittedFill | null {
+  if (!isFillRecipe(rc) || !ctx.vessels?.size || ctx.view === "top") return null;
+  const extent = modelExtent(rc, strokes);
+  const vessel = findVessel(rc, ctx.vessels, extent);
+  return vessel ? fitFill(vessel, extent, `${rc.id}__fill`) : null;
 }
 
 export interface CompileResult {
@@ -740,6 +792,7 @@ export function newBBoxCache(view?: string, clean = true): CompileContext {
   ctx.view = view;
   ctx.clean = clean;
   ctx.surfaces = new Map();
+  ctx.vessels = new Map();
   return ctx;
 }
 
@@ -812,7 +865,81 @@ export function compileRecipes(raw: unknown, strokes: Stroke[], opts: CompileOpt
   if ((ambiguity && ambiguity.options.length < 2) || figure) ambiguity = null;
   if (!parts.length) warn("no usable parts");
   const plan: Plan = { ...header, clean, features, ambiguity, params, parts };
+  // coffee in a mug: fitted inside its container, whichever was written first
+  refreshFills({ plan, recipes: kept, strokes, values: defaultValues(params) }, "all", (m) => warn(`fill: ${m}`));
   // invented pieces left hanging in the air (a neck under a heart) move until they meet their parent
-  touchParents(plan, kept, strokes, defaultValues(params), { log: (m) => warn(`touch: ${m}`) });
+  touchParents(plan, kept, strokes, defaultValues(plan.params), { log: (m) => warn(`touch: ${m}`) });
   return { plan, recipes: kept, warnings };
+}
+
+/** What `refreshFills` works on: an object's plan, recipes, strokes and control values. */
+export interface FillModel {
+  plan: Plan;
+  recipes: Recipe[];
+  strokes: Stroke[];
+  values: Record<string, number>;
+}
+
+/**
+ * Fits fills (coffee in a mug, soil in a pot) inside their containers again after parts
+ * changed: a new fill, a fill whose container was rebuilt (mirrored, matched, made real), or a
+ * fill whose container is gone. A container a fill went into that is solid is made hollow
+ * first, so the fill shows. Paint, visibility and the fill level carry over. Mutates the model;
+ * returns the ids whose geometry changed (fills and containers made hollow).
+ */
+export function refreshFills(model: FillModel, changed: Iterable<string> | "all", log?: (m: string) => void): string[] {
+  const { plan, recipes, strokes, values } = model;
+  const fills = recipes.filter((rc) => isFillRecipe(rc));
+  if (!fills.length) return [];
+  const all = changed === "all";
+  const touched = new Set(all ? [] : changed);
+  const sm = new Map(strokes.map((s) => [s.id, s.points as Pt[]]));
+  const fillIds = new Set(fills.map((r) => r.id));
+  // every container first, as the object has it now
+  const ctx = newBBoxCache(plan.view, plan.clean !== false);
+  recipes.forEach((r, i) => !fillIds.has(r.id) && compileRecipe(r, i, strokes, ctx, () => {}));
+  const out = new Set<string>();
+  for (const rc of fills) {
+    const part = plan.parts.find((p) => p.id === rc.id);
+    if (!part) continue;
+    let vessel = ctx.view === "top" ? null : findVessel(rc, ctx.vessels!, modelExtent(rc, sm));
+    const due = all || touched.has(rc.id) || (vessel && touched.has(vessel.id)) || (part.follow === "parent") !== !!vessel;
+    if (!due) continue;
+    // a solid container gets a wall and an open top, or the fill would be hidden inside it
+    if (vessel && !vessel.hollow) {
+      const host = recipes.find((r) => r.id === vessel!.id);
+      const hostPart = plan.parts.find((p) => p.id === vessel!.id);
+      if (host && hostPart) {
+        host.hollow = true;
+        const again = compileRecipe(host, recipes.indexOf(host), strokes, ctx, () => {});
+        const now = ctx.vessels!.get(host.id);
+        if (again && now?.hollow) {
+          // only the geometry changes: paint, controls and any move / turn / size stay
+          hostPart.shapes = again.part.shapes;
+          if (again.part.cut) hostPart.cut = again.part.cut;
+          vessel = now;
+          out.add(host.id);
+          log?.(`${host.id} made hollow for ${rc.id}`);
+        } else host.hollow = false;
+      }
+    }
+    const index = recipes.indexOf(rc);
+    const compiled = compileRecipe(rc, index, strokes, ctx, () => {});
+    if (!compiled) continue;
+    const next = compiled.part;
+    next.color = part.color;
+    next.finish = part.finish;
+    if (part.visible !== undefined) next.visible = part.visible;
+    plan.parts[plan.parts.indexOf(part)] = next;
+    recipes[index] = compiled.recipe;
+    plan.params = plan.params.filter((p) => !p.id.startsWith(`${rc.id}__`));
+    for (const p of compiled.params) {
+      plan.params.push(p);
+      if (!(p.id in values)) values[p.id] = p.value;
+    }
+    for (const k of Object.keys(values)) if (k.startsWith(`${rc.id}__`) && !compiled.params.some((p) => p.id === k)) delete values[k];
+    out.add(rc.id);
+    if (next.follow) log?.(`${rc.id} fitted inside ${next.on}`);
+  }
+  return [...out];
 }

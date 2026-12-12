@@ -85,6 +85,13 @@ export type Shape =
       paths?: [number, number][][];
       range?: Vec2;
       wall?: Num;
+      /**
+       * compiler-made fills (coffee in a mug): build the solid INSIDE this surface instead,
+       * staying this far from it (the container's wall plus a hair)
+       */
+      inner?: Num;
+      /** compiler-made fills: only between these heights (measured like profile heights) */
+      clip?: Vec2;
       smooth?: boolean;
     }
   | {
@@ -145,6 +152,11 @@ export interface Part {
   on?: string;
   /** "surface": its pieces are moved onto the parent's surface in Blender (confetti, spots, eyes) */
   stick?: "surface" | "none";
+  /**
+   * "parent": moves, turns and sizes exactly with its parent ("on"), ignoring its own
+   * transform. Compiler-written for fills that must stay inside their container.
+   */
+  follow?: "parent";
 }
 
 export type ParamKind = "length" | "angle" | "count" | "factor" | "toggle";
@@ -227,7 +239,7 @@ export interface PartManifest {
   visible: boolean;
   on?: string;
   /** transform expressions, so the browser can preview parameter changes instantly */
-  xf: { pivot?: Num[]; move?: Num[]; rotate?: Num[]; scale?: Num[]; on?: string };
+  xf: { pivot?: Num[]; move?: Num[]; rotate?: Num[]; scale?: Num[]; on?: string; follow?: "parent" };
   params: string[];
   errors?: string[];
 }

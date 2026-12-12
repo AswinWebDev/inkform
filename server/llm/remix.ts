@@ -6,7 +6,7 @@
 import type { Feature, ObjectManifest, PartManifest, Stroke } from "../../shared/plan.ts";
 import { env } from "../env.ts";
 import { buildPart, friendlyError } from "../pipeline.ts";
-import { compileRecipe, newBBoxCache } from "../plan/compile.ts";
+import { compileRecipe, newBBoxCache, refreshFills } from "../plan/compile.ts";
 import { withStuckChildren } from "../plan/stick.ts";
 import { touchParents } from "../plan/touch.ts";
 import { round } from "../../shared/geometry.ts";
@@ -101,6 +101,8 @@ export async function remix(obj: StoredObject, instruction: string, partIds: str
 
   // remove
   const removeIds = (Array.isArray(raw.remove) ? raw.remove.map(String) : []).filter((id) => obj.plan.parts.some((p) => p.id === id));
+  // what fills a removed container (the coffee in a mug) goes with it
+  for (const p of obj.plan.parts) if (p.follow && p.on && removeIds.includes(p.on) && !removeIds.includes(p.id)) removeIds.push(p.id);
   if (removeIds.length) {
     for (const id of removeIds) {
       const gone = obj.plan.parts.find((p) => p.id === id);
@@ -163,6 +165,8 @@ async function applyParts(
   }
   if (warnings.length) console.warn(`[remix ${obj.id}] ${warnings.join("; ")}`);
   if (!changed.length && !opts.removed) throw new Error("no usable changes");
+  // coffee poured into a mug is shaped from the mug's inside (and a reshaped mug refits its coffee)
+  for (const id of refreshFills(obj, changed, (m) => console.log(`[fill ${obj.id}] ${m}`))) if (!changed.includes(id)) changed.push(id);
   for (const f of opts.features ?? []) {
     const parts = f.parts.filter((id) => changed.includes(id));
     if (parts.length && !obj.plan.features.some((g) => g.text === f.text)) obj.plan.features.push({ text: f.text, parts });

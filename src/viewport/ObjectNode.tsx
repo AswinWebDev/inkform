@@ -95,6 +95,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
   const camControls = useThree((s) => s.controls) as { enabled: boolean } | null;
   // the part with a move / rotate / scale handle, if it belongs to this object
   const gizmoPart = useStore((s) => (s.gizmo && s.selection?.key === object.key && s.selection.partIds.length === 1 && !s.readOnly ? s.selection.partIds[0]! : null));
+  // a fill (coffee in a mug) rides with its container: it has no handle of its own
+  const handlePart = gizmoPart && !object.parts.find((p) => p.id === gizmoPart)?.xf?.follow ? gizmoPart : null;
   const target = useRef(new THREE.Vector3());
   const centered = useRef(false);
   const [loadTick, setLoadTick] = useState(0);
@@ -405,8 +407,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
             />
           ))}
           <GhostSketch object={object} show={showSketch || object.status === "generating" || object.status === "failed"} />
-          {gizmoPart && transforms.get(gizmoPart) ? (
-            <PartGizmo objKey={object.key} partId={gizmoPart} transform={transforms.get(gizmoPart)!} center={gizmoCenter(gizmoPart)} />
+          {handlePart && transforms.get(handlePart) ? (
+            <PartGizmo objKey={object.key} partId={handlePart} transform={transforms.get(handlePart)!} center={gizmoCenter(handlePart)} />
           ) : null}
         </group>
         </group>

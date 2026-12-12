@@ -80,7 +80,10 @@ Shapes for "custom" parts (coordinates in drawing units; X right, Y up, Z toward
   highlights, studs, gems, seeds) are one custom part with "on" set to that part and "stick":"surface": put each
   piece roughly where it goes and keep pieces small and flat (a thin disc or a flattened ellipsoid); Blender moves
   every piece onto the real surface and turns it to lie on it. Never use "stick" for things that hang off or
-  stand out (strings, handles, legs, candles, ears).`;
+  stand out (strings, handles, legs, candles, ears).
+- FILLS of a container (coffee or tea in a cup, water in a glass, soup in a bowl, soil in a pot) are ONE custom part
+  named for what fills it ("Coffee"), "on" the container, as a flat cylinder at the height it fills to. It is
+  reshaped to the container's real inside (never wider than its walls, never above its rim) and gets a fill level.`;
 
 export const PLANNER_SYSTEM = `You are the modeling engine of a 3D sketchbook. A person drew something by hand.
 You decide what each stroke is and how Blender should build it. Blender builds every part from the

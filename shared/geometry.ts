@@ -321,3 +321,93 @@ export function uniformTaper(i: number, n: number): number {
   const u = n > 1 ? Math.abs((2 * i) / (n - 1) - 1) : 0;
   return u > 0.72 ? 0.5 + 0.5 * Math.sqrt(Math.max(0, 1 - ((u - 0.72) / 0.28) ** 2)) : 1;
 }
+
+/** Distance from (r, h) to the polyline `profile` (points [radius, height] in order). */
+function distToProfile(r: number, h: number, profile: Pt[]): number {
+  let best = Infinity;
+  for (let i = 0; i + 1 < profile.length; i++) {
+    const [ar, ah] = profile[i]!;
+    const [br, bh] = profile[i + 1]!;
+    const dr = br - ar,
+      dh = bh - ah;
+    const t = Math.max(0, Math.min(1, ((r - ar) * dr + (h - ah) * dh) / (dr * dr + dh * dh || 1e-12)));
+    best = Math.min(best, Math.hypot(r - ar - t * dr, h - ah - t * dh));
+  }
+  if (profile.length === 1) best = Math.hypot(r - profile[0]![0], h - profile[0]![1]);
+  return best;
+}
+
+/** Whether the level line at height h between radius a and b crosses the polyline. */
+function crossesProfile(a: number, b: number, h: number, profile: Pt[]): boolean {
+  for (let i = 0; i + 1 < profile.length; i++) {
+    const [pr, ph] = profile[i]!;
+    const [qr, qh] = profile[i + 1]!;
+    if ((ph - h) * (qh - h) > 0) continue;
+    if (ph === qh) {
+      if (Math.max(pr, qr) >= a && Math.min(pr, qr) <= b) return true;
+      continue;
+    }
+    const rc = pr + ((qr - pr) * (h - ph)) / (qh - ph);
+    if (rc >= a && rc <= b) return true;
+  }
+  return false;
+}
+
+/**
+ * The solid that fills the inside of a revolved surface (a cup's cavity), between the heights
+ * `lo` and `hi`: at every height, the widest radius reachable from the axis that stays `inner`
+ * away from the surface (its wall thickness plus a hair). `profile` is the surface as
+ * [radius, height] points in order (a lathe profile); the answer is [radius, height] points
+ * from `lo` up to `hi`, sampled at the surface's own heights and in between, so the filled
+ * solid never pokes through the wall or rises above the rim, whatever shape the cup has.
+ */
+export function innerProfile(profile: Pt[], inner: number, lo?: number, hi?: number): Pt[] {
+  const prof = profile.filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])).map(([r, h]) => [Math.max(r, 0), h] as Pt);
+  if (prof.length < 2) return [];
+  const hs = prof.map((p) => p[1]);
+  const hMin = Math.min(...hs),
+    hMax = Math.max(...hs);
+  const a = Math.min(Math.max(lo ?? hMin, hMin), hMax);
+  const b = Math.min(Math.max(hi ?? hMax, hMin), hMax);
+  if (!(b - a > 1e-4)) return [];
+  const rMax = Math.max(...prof.map((p) => p[0]), 1e-3);
+  const d = Math.max(inner, 1e-4);
+  // the surface's own heights inside (a, b), the two ends, and points in between
+  const marks = [...new Set([a, b, ...hs.filter((h) => h > a && h < b)])].sort((x, y) => x - y);
+  const maxStep = Math.max((hMax - hMin) / 40, 1e-3);
+  const heights: number[] = [];
+  for (let i = 0; i < marks.length; i++) {
+    heights.push(marks[i]!);
+    const next = marks[i + 1];
+    if (next === undefined) break;
+    const k = Math.min(Math.ceil((next - marks[i]!) / maxStep), 48);
+    for (let j = 1; j < k; j++) heights.push(marks[i]! + ((next - marks[i]!) * j) / k);
+  }
+  // march out from the axis; a step never jumps over the band around the wall
+  const step = Math.max(Math.min(rMax / 64, d * 0.9), rMax / 400);
+  const reach = (h: number): number => {
+    const bad = (from: number, r: number) => distToProfile(r, h, prof) < d || crossesProfile(from, r, h, prof);
+    if (bad(0, 0)) return 0;
+    let ok = 0;
+    for (let r = step; r <= rMax + d + step; r += step) {
+      if (!bad(ok, r)) {
+        ok = r;
+        continue;
+      }
+      let hiR = r;
+      for (let k = 0; k < 24; k++) {
+        const mid = (ok + hiR) / 2;
+        if (bad(ok, mid)) hiR = mid;
+        else ok = mid;
+      }
+      return ok;
+    }
+    return ok;
+  };
+  let out: Pt[] = heights.map((h) => [Math.round(reach(h) * 1e5) / 1e5, h] as Pt);
+  // a closed bottom (or top) leaves no room near it: the fill starts (ends) flat where there is
+  // room, rather than as a point whose cone would cut into the floor
+  while (out.length && out[0]![0] <= 1e-4) out = out.slice(1);
+  while (out.length && out[out.length - 1]![0] <= 1e-4) out = out.slice(0, -1);
+  return out.length >= 2 ? out : [];
+}

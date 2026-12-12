@@ -17,7 +17,7 @@ import { planTransforms, resolvePart, strokeMap } from "./resolve.ts";
 import { nameWords, sticksByName } from "./stick.ts";
 
 /** pieces that hover apart from what they belong to */
-const FLOAT_WORDS = [
+export const FLOAT_WORDS = [
   "spark", "sparkle", "glow", "aura", "halo", "steam", "smoke", "vapor", "vapour", "mist", "fog", "cloud", "bubble",
   "drop", "droplet", "raindrop", "rain", "snow", "snowflake", "flake", "splash", "spray", "shadow", "reflection",
   "ray", "beam", "orbit", "moon", "satellite", "sun", "note", "zzz", "particle", "dust", "ember", "firefly", "bird",
@@ -427,6 +427,8 @@ function passive(part: Part): boolean {
 /** Whether a part is one the model invented and that may be moved to meet its parent. */
 export function inventedFloater(part: Part, rc: Recipe | undefined): boolean {
   if (!rc || rc.make !== "custom" || rc.strokes?.length || !rc.shapes?.length) return false;
+  // a fill is made inside its container (server/plan/fill.ts): it is where it belongs
+  if (part.follow) return false;
   if (passive(part)) return false;
   return shiftable(rc.shapes) && shiftable(part.shapes);
 }
@@ -455,7 +457,9 @@ export function touchParents(plan: Plan, recipes: Recipe[], strokes: Stroke[], v
     pts.set(p.id, s);
     boxes.set(p.id, b);
   }
-  const floaters = new Set(parts.filter((p) => boxes.has(p.id) && inventedFloater(p, rcById.get(p.id))).map((p) => p.id));
+  // a container holding a fill stays put: the fill was shaped from it where it is
+  const holders = new Set(parts.filter((p) => p.follow && p.on).map((p) => p.on!));
+  const floaters = new Set(parts.filter((p) => boxes.has(p.id) && !holders.has(p.id) && inventedFloater(p, rcById.get(p.id))).map((p) => p.id));
   if (!floaters.size) return [];
   // decorations and things that hover are nothing to lean on
   const anchors = [...boxes.keys()].filter((id) => !floaters.has(id) && !passive(byId.get(id)!));

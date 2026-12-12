@@ -118,6 +118,8 @@ function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
   if (!part) return null;
   const busy = !!o.remixing;
   const fam = familyName(part.name);
+  // a fill (coffee in a mug) is shaped from its container and moves with it
+  const host = part.xf?.follow ? o.parts.find((p) => p.id === part.on) : undefined;
   const gizmoBtn = (mode: "translate" | "rotate" | "scale", icon: string, label: string, title: string) => (
     <button type="button" className={`tool ${gizmo === mode ? "on" : ""}`} disabled={busy} onClick={() => void setGizmo(o.key, id, gizmo === mode ? null : mode)} title={title} aria-pressed={gizmo === mode}>
       <Icon name={icon} />
@@ -131,12 +133,18 @@ function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
     .slice(0, 10);
   return (
     <div className="obj-tools part-tools" role="toolbar" aria-label="Part tools">
-      <div className="gizmo-modes">
-        {gizmoBtn("translate", "move", "Move", "Drag the part to move it, or an arrow to keep to one direction (G)")}
-        {gizmoBtn("rotate", "rotr", "Turn", "Drag the rings to turn this part (R)")}
-        {gizmoBtn("scale", "grow", "Size", "Drag to resize this part (S)")}
-      </div>
-      {gizmo ? (
+      {host ? (
+        <p className="gizmo-hint" role="note">
+          Fills the {host.name.toLowerCase()}: it moves and sizes with it. Set how full it is in the panel.
+        </p>
+      ) : (
+        <div className="gizmo-modes">
+          {gizmoBtn("translate", "move", "Move", "Drag the part to move it, or an arrow to keep to one direction (G)")}
+          {gizmoBtn("rotate", "rotr", "Turn", "Drag the rings to turn this part (R)")}
+          {gizmoBtn("scale", "grow", "Size", "Drag to resize this part (S)")}
+        </div>
+      )}
+      {gizmo && !host ? (
         <p className="gizmo-hint" role="status">
           {gizmo === "translate"
             ? "Drag the part to move it, or an arrow to move only that way. Arrow keys nudge it (Shift: more, Alt+↑↓: depth). Esc when done."
@@ -187,12 +195,16 @@ function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
       <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, part.visible ? "hide" : "show")} title={part.visible ? "Hide this part" : "Show this part"}>
         <Icon name={part.visible ? "eyeoff" : "eye"} />
       </button>
-      <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, "duplicate")} title="Duplicate this part">
-        <Icon name="copy" />
-      </button>
-      <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, "mirror")} title={part.mirror ? "Remove the mirrored copy" : "Mirror to the other side"}>
-        <Icon name="mirror" />
-      </button>
+      {host ? null : (
+        <>
+          <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, "duplicate")} title="Duplicate this part">
+            <Icon name="copy" />
+          </button>
+          <button type="button" className="tool" disabled={busy} onClick={() => void editPart(o.key, id, "mirror")} title={part.mirror ? "Remove the mirrored copy" : "Mirror to the other side"}>
+            <Icon name="mirror" />
+          </button>
+        </>
+      )}
       <div className="menu-wrap" ref={ref}>
         <button type="button" className={`tool ${matching ? "on" : ""}`} disabled={busy || !sources.length} onClick={() => setMatching(!matching)} title="Make this part the same shape as another part">
           <Icon name="match" />

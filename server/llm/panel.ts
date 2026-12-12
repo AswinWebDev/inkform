@@ -173,7 +173,9 @@ export function fallbackPanel(obj: StoredObject, caps: Capabilities): string {
   }
   const sizeParam = caps.params.find((p) => p.kind === "factor");
   const chips: string[] = [];
-  if (sizeParam) chips.push(`Chip("Bigger", @SetParams({${sizeParam.id}: ${Math.min(sizeParam.max, 1.5)}}))`);
+  // a fill's one control is how full it is (server/plan/fill.ts): "Bigger" would mean nothing there
+  if (sizeParam?.id.endsWith("__fill")) chips.push(`Chip("Fill to the top", @SetParams({${sizeParam.id}: ${sizeParam.max}}))`);
+  else if (sizeParam) chips.push(`Chip("Bigger", @SetParams({${sizeParam.id}: ${Math.min(sizeParam.max, 1.5)}}))`);
   const other = caps.otherParts[0];
   if (other) chips.push(`Chip(${q(`Edit ${other.name.toLowerCase()}`)}, @Select(${q(other.id)}))`);
   if (chips.length) {

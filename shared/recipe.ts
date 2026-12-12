@@ -86,4 +86,5 @@ export const CONTROL_DEFAULT_LABELS: Record<string, string> = {
   tilt: "Tilt",
   sweep: "Sweep",
   depth: "Depth",
+  fill: "Fill level",
 };

@@ -15,7 +15,7 @@ import type { Num, Param, Part, Vec3 } from "../shared/plan.ts";
 import type { Recipe } from "../shared/recipe.ts";
 import { invalidatePanels } from "./llm/panel.ts";
 import { buildPart, enqueue } from "./pipeline.ts";
-import { compileRecipe, compileRecipes, newBBoxCache } from "./plan/compile.ts";
+import { compileRecipe, compileRecipes, newBBoxCache, refreshFills } from "./plan/compile.ts";
 import { withStuckChildren } from "./plan/stick.ts";
 import { manifest, objectDir, save, type StoredObject } from "./store.ts";
 
@@ -144,6 +144,8 @@ function gizmoParams(part: Part): Param[] {
 /** Lets the gizmo move, turn and scale a part: adds its hidden controls and wires them into its transform. */
 function enableGizmo(obj: StoredObject, part: Part): boolean {
   if (obj.plan.params.some((p) => p.id === `${part.id}__ux`)) return false;
+  // a fill (coffee in a mug) moves with its container and has no transform of its own
+  if (part.follow) return false;
   const P = (k: string) => `${part.id}__${k}`;
   const wrap = (v: Num | undefined, fallback: number, k: string, op: "+" | "*"): Num => (v === undefined ? (op === "+" ? P(k) : `${fallback} * ${P(k)}`) : `(${v}) ${op} ${P(k)}`);
   const mv = part.move ?? [0, 0, 0];
@@ -170,6 +172,11 @@ export async function editPart(obj: StoredObject, partId: string, op: PartOp, fr
   const part = obj.plan.parts.find((p) => p.id === partId);
   const recipe = obj.recipes.find((r) => r.id === partId);
   if (!part) throw new Error("That part isn't on this object anymore.");
+  // a fill has its container's shape and transform: a copy or a mirror image would sit in the same place
+  if (part.follow && (op === "duplicate" || op === "mirror")) {
+    const host = obj.plan.parts.find((p) => p.id === part.on);
+    throw new Error(`The ${part.name.toLowerCase()} fills the ${host?.name.toLowerCase() ?? "part it is in"}: ${op === "duplicate" ? "copy" : "mirror"} that instead.`);
+  }
   const before = snapshot(obj);
   let select: string | null = partId;
   const rebuild: string[] = [];
@@ -177,7 +184,10 @@ export async function editPart(obj: StoredObject, partId: string, op: PartOp, fr
     switch (op) {
       case "delete": {
         if (obj.plan.parts.length <= 1) throw new Error("An object needs at least one part. Delete the whole object instead.");
-        removeParts(obj, [partId]);
+        // what fills a container (the coffee in a mug) only exists inside it: it goes too
+        const fills = obj.plan.parts.filter((p) => p.follow && p.on === partId).map((p) => p.id);
+        if (obj.plan.parts.length <= 1 + fills.length) throw new Error("An object needs at least one part. Delete the whole object instead.");
+        removeParts(obj, [partId, ...fills]);
         select = null;
         break;
       }
@@ -218,6 +228,10 @@ export async function editPart(obj: StoredObject, partId: string, op: PartOp, fr
         break;
       }
       case "gizmo": {
+        if (part.follow) {
+          const host = obj.plan.parts.find((p) => p.id === part.on);
+          throw new Error(`The ${part.name.toLowerCase()} moves with the ${host?.name.toLowerCase() ?? "part it is in"}. Select that to move it.`);
+        }
         enableGizmo(obj, part);
         break;
       }
@@ -248,6 +262,10 @@ export async function editPart(obj: StoredObject, partId: string, op: PartOp, fr
         for (const [k, v] of Object.entries(obj.values)) if (k.startsWith(`${from}__`)) obj.values[`${partId}__${k.slice(from!.length + 2)}`] = v;
         break;
       }
+    }
+    // a fill whose container was rebuilt (mirrored, matched) or that was copied is fitted again
+    if (op !== "hide" && op !== "show" && op !== "gizmo") {
+      for (const id of refreshFills(obj, [partId, ...rebuild], (m) => console.log(`[fill ${obj.id}] ${m}`))) if (!rebuild.includes(id)) rebuild.push(id);
     }
     obj.structureRev++;
     invalidatePanels(obj.id);

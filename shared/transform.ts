@@ -5,7 +5,8 @@
  * A part's points map as  p' = pivot + move + R * S * (p - pivot),
  * with R = Rz * Ry * Rx from Euler degrees (Blender "XYZ", three.js "ZYX").
  * A part attached to a parent ("on") keeps its own rotation and scale but its
- * pivot follows wherever the parent's transform carries it.
+ * pivot follows wherever the parent's transform carries it. A part that follows
+ * its parent (a fill inside its container) takes the parent's whole transform.
  */
 import { evaluate } from "./expr.ts";
 import type { Num } from "./plan.ts";
@@ -20,6 +21,8 @@ export interface TransformSource {
   move?: Num[];
   rotate?: Num[];
   scale?: Num[];
+  /** "parent": the part moves, turns and sizes exactly with its parent (a fill in its container) */
+  follow?: "parent";
 }
 
 export interface PartTransform {
@@ -109,6 +112,12 @@ export function computeTransforms(
       visiting.add(id);
       const parent = resolve(src.on);
       visiting.delete(id);
+      if (src.follow === "parent") {
+        // the same transform as the parent: its geometry is made in the parent's frame
+        result = { pivot: [...parent.pivot], move: [...parent.move], rotate: [...parent.rotate], scale: [...parent.scale] };
+        out.set(id, result);
+        return result;
+      }
       const carried = applyTransform(parent, t.pivot);
       result = {
         ...t,

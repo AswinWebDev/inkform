@@ -98,6 +98,12 @@ tails wag, and the whole object can fly, float, swim or hop.
   pieces' own numbers shift; drawn parts, decorations and things that float on purpose (sparks, steam,
   a shadow) stay put, and so do pieces attached to nothing (`server/plan/touch.ts`, run after every
   full compile, "Add to it" and Real shape).
+- **Fills stay inside.** "Fill it with hot coffee", "add soil": whatever the model writes for a liquid or a
+  filling, the compiler replaces with the solid inside the container's real inner wall (the cup's own lathe
+  profile, a wall's thickness plus a hair in), from its floor up to a surface below the rim
+  (`server/plan/fill.ts`). Its one control is **Fill level** (5–100%), which raises or lowers the surface and
+  never makes it wider; the fill moves, turns and sizes with its container. A solid cup, box or invented glass
+  is made hollow first so the fill shows.
 - **Soft things are puffy.** Balloons, hearts, pillows and clouds that a model writes are inflated outlines,
   never deep slabs; models can ask for exact named outlines (heart, star, cloud, teardrop…).
 - **Draw on it.** Your original drawing appears faintly under the pad; draw wheels under a plane or apples

@@ -181,7 +181,7 @@ export function partManifest(obj: StoredObject, partId: string): PartManifest | 
     scale: stored.transform?.scale as PartManifest["scale"],
     visible: stored.visible,
     on: part.on,
-    xf: { pivot: part.pivot, move: part.move, rotate: part.rotate, scale: part.scale, on: part.on },
+    xf: { pivot: part.pivot, move: part.move, rotate: part.rotate, scale: part.scale, on: part.on, ...(part.follow ? { follow: part.follow } : {}) },
     params,
     errors: stored.errors.length ? stored.errors : undefined,
   };
