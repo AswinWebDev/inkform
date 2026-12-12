@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { clearSelection, useStore } from "../state/store.ts";
 import { ObjectNode } from "./ObjectNode.tsx";
 import { objectGroups, partMeshes, useRegistryVersion } from "./registry.ts";
+import { zoomStep } from "./drag.ts";
 
 export const PAPER = "#f3eee4";
 
@@ -171,6 +172,16 @@ function CameraRig() {
     if (focus) frame(focus.key, focus.smooth);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.n]);
+
+  // zoom buttons: a step toward (or away from) what the camera looks at, within the usual limits
+  const zoom = useStore((s) => s.zoomRequest);
+  useEffect(() => {
+    const controls = ref.current;
+    if (!zoom || !controls) return;
+    // relative steps stack when the button is pressed again mid-move (the limits above still apply)
+    void controls.dolly(zoomStep(controls.distance, zoom.dir), true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoom?.n]);
 
   return (
     <CameraControls

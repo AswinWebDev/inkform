@@ -132,10 +132,19 @@ function PartTools({ o, partIds }: { o: SceneObject; partIds: string[] }) {
   return (
     <div className="obj-tools part-tools" role="toolbar" aria-label="Part tools">
       <div className="gizmo-modes">
-        {gizmoBtn("translate", "move", "Move", "Drag the arrows to move this part (G)")}
+        {gizmoBtn("translate", "move", "Move", "Drag the part to move it, or an arrow to keep to one direction (G)")}
         {gizmoBtn("rotate", "rotr", "Turn", "Drag the rings to turn this part (R)")}
         {gizmoBtn("scale", "grow", "Size", "Drag to resize this part (S)")}
       </div>
+      {gizmo ? (
+        <p className="gizmo-hint" role="status">
+          {gizmo === "translate"
+            ? "Drag the part to move it, or an arrow to move only that way. Arrow keys nudge it (Shift: more, Alt+↑↓: depth). Esc when done."
+            : gizmo === "rotate"
+              ? "Drag a ring to turn the part. Esc when done."
+              : "Drag a handle to resize the part. Esc when done."}
+        </p>
+      ) : null}
       <div className="menu-wrap" ref={realRef}>
         <button
           type="button"

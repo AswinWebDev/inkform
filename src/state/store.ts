@@ -106,6 +106,8 @@ interface State {
   readOnly: boolean;
   dragging: boolean;
   focusRequest: { key: string; n: number; smooth: boolean } | null;
+  /** a zoom button or key was pressed: the camera moves in (1) or out (-1) */
+  zoomRequest: { n: number; dir: 1 | -1 } | null;
   /** clean view: menus, object list and panels hidden */
   uiHidden: boolean;
   /** the object list shows thumbnails only */
@@ -142,6 +144,7 @@ export const useStore = create<State>(() => ({
   readOnly: false,
   dragging: false,
   focusRequest: null,
+  zoomRequest: null,
   uiHidden: false,
   gizmo: null,
   ...loadUi(),
@@ -347,6 +350,9 @@ export function chooseInterpretation(key: string, option: { label: string; descr
 export function select(key: string, partIds: string[]) {
   set((s) => ({ selection: { key, partIds }, gizmo: partIds.length === 1 ? s.gizmo : null }));
   if (partIds.length) dismissHint();
+  // Move / Turn / Size stays on when you pick another part: that part needs its own handle controls
+  const mode = get().gizmo;
+  if (mode && partIds.length === 1) void setGizmo(key, partIds[0]!, mode);
 }
 /** Shows the move / rotate / scale handle on a part (its hidden controls are added on first use). */
 export async function setGizmo(key: string, partId: string, mode: State["gizmo"]) {
@@ -369,6 +375,18 @@ export function clearSelection() {
 }
 export function requestFocus(key: string, smooth = true) {
   set((s) => ({ focusRequest: { key, n: (s.focusRequest?.n ?? 0) + 1, smooth } }));
+}
+/** Moves a part by a small step in the drawing's frame (arrow keys with Move on); one undo step each. */
+export function nudgePart(key: string, partId: string, delta: [number, number, number]) {
+  const o = getObject(key);
+  if (!o || !o.params.some((p) => p.id === `${partId}__ux`)) return;
+  const before = Object.fromEntries(["ux", "uy", "uz"].map((k) => [`${partId}__${k}`, o.values[`${partId}__${k}`] ?? 0]));
+  const after = Object.fromEntries(["ux", "uy", "uz"].map((k, i) => [`${partId}__${k}`, before[`${partId}__${k}`]! + delta[i]!]));
+  commitParams(key, before, after);
+}
+/** Moves the camera closer (1) or further away (-1), like the mouse wheel. */
+export function zoomCamera(dir: 1 | -1) {
+  set((s) => ({ zoomRequest: { n: (s.zoomRequest?.n ?? 0) + 1, dir } }));
 }
 
 // ------------------------------------------------------------------ parameters

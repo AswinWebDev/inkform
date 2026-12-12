@@ -19,7 +19,10 @@ import {
   toast,
   undo,
   useStore,
+  zoomCamera,
+  nudgePart,
 } from "./state/store.ts";
+import { nudgeDelta } from "./viewport/drag.ts";
 import { Icon } from "./ui/Icon.tsx";
 import { ScrollRow } from "./ui/ScrollRow.tsx";
 import { Inspector } from "./ui/Inspector.tsx";
@@ -47,9 +50,17 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
       </a>
       <ScrollRow className="topbar-actions" wrapClassName="topbar-scroll">
         {hasReady ? (
-          <button type="button" className="tool" onClick={() => requestFocus("*")} title="Show everything (F)" aria-label="Show everything">
-            <Icon name="frame" />
-          </button>
+          <>
+            <button type="button" className="tool" onClick={() => zoomCamera(-1)} title="Zoom out (−)" aria-label="Zoom out">
+              <Icon name="zoomout" />
+            </button>
+            <button type="button" className="tool" onClick={() => zoomCamera(1)} title="Zoom in (+)" aria-label="Zoom in">
+              <Icon name="zoomin" />
+            </button>
+            <button type="button" className="tool" onClick={() => requestFocus("*")} title="Show everything (F)" aria-label="Show everything">
+              <Icon name="frame" />
+            </button>
+          </>
         ) : null}
         {hasReady ? (
           <button type="button" className="tool" onClick={() => setUiHidden(true)} title="Hide menus for a clean view (H)">
@@ -238,6 +249,14 @@ export function App() {
         else removeObject(s.selection.key);
       } else if (e.key.toLowerCase() === "f" && !mod) {
         requestFocus("*");
+      } else if (nudgeDelta(e.key, e.shiftKey, e.altKey) && s.gizmo === "translate" && s.selection?.partIds.length === 1 && !s.readOnly && !mod && !target.closest('input[type="range"]')) {
+        // with Move on, the arrow keys place the part precisely
+        e.preventDefault();
+        nudgePart(s.selection.key, s.selection.partIds[0]!, nudgeDelta(e.key, e.shiftKey, e.altKey)!);
+      } else if ((e.key === "+" || e.key === "=") && !mod) {
+        zoomCamera(1);
+      } else if ((e.key === "-" || e.key === "_") && !mod) {
+        zoomCamera(-1);
       } else if (e.key.toLowerCase() === "h" && !mod) {
         setUiHidden(!s.uiHidden);
       } else if (e.key.toLowerCase() === "d" && !mod && s.selection && !s.readOnly) {

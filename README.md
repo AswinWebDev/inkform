@@ -139,8 +139,14 @@ buttons without an action are dropped and jump-to-part buttons are always labell
 
 ## Move, turn, size and animate
 
-Select a part and press **Move / Turn / Size** (or `G` / `R` / `S`) for a handle on the part; drags preview
-instantly, attached parts follow, and each drag is one undo step (`src/viewport/PartGizmo.tsx`). The object
+Drag an object to slide it across the floor: the point you grabbed stays under the pointer. Select a part
+and press **Move / Turn / Size** (or `G` / `R` / `S`) for a handle on the part. With Move on, drag the part
+itself and it follows the pointer (in the plane facing you; drag either wing of a mirrored pair); drag one of
+the arrows, which sit in the middle of the part, to move it one way only; or nudge it with the arrow keys
+(Shift for bigger steps, Alt+↑/↓ toward or away from you). Move stays on as you pick other parts. Drags
+preview instantly, attached parts follow, the object settles on the floor once you let go, and each drag or
+nudge is one undo step. The drag math lives in `src/viewport/drag.ts` and is tested with a real camera
+(`tests/move.test.ts`, `tests/move-store.test.ts`). The object
 view lists every part (select, hide, delete). **Motion** lets you choose how things move instead of the AI:
 the whole object (Turntable, Fly, Float, Hop, Swim, Drive, Breathe) with a speed, and each part (Spin, Sway,
 Flap, Wag, Bob, Pulse) around X, Y or Z. Exported GLB files carry the animation, sampled from the same
@@ -154,7 +160,9 @@ tabs, the phone top bar and tool rail) get arrow buttons at the side with more t
 
 **Export** downloads the selected object or the whole scene as GLB, USDZ (iPhone AR), OBJ or STL, written
 in the browser from exactly what is on screen, or a `.blend` from Blender. **Hide menus** (or `H`) clears
-the screen for screenshots and demos; the object list folds into thumbnails.
+the screen for screenshots and demos; the object list folds into thumbnails. The zoom buttons in the top bar
+(or `+` / `−`) move the camera in and out, alongside the mouse wheel, trackpad pinch and **Show everything**
+(`F`).
 
 ## Measured (Apple M4, Venice API, December 2026)
 
@@ -200,7 +208,7 @@ docker run -p 8080:8080 -e VENICE_API_KEY=... -v inkform-data:/data inkform
 ## Tests and evaluation
 
 ```bash
-npm test                                         # core logic: expressions, compiler, transforms, panel validation
+npm test                                         # core logic: expressions, compiler, transforms, panel validation, photo figures, moving and zoom
 npm run typecheck
 npx tsx scripts/blender-smoke.ts                 # Blender builds two hand-written models and renders previews
 npm run eval -- deepseek-v4-1-flash off          # all fixture sketches → plans → Blender renders → contact sheet

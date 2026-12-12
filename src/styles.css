@@ -400,6 +400,12 @@ button:disabled {
   gap: 6px;
   color: var(--ink-2);
 }
+.gizmo-hint {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
 .pad-pick-note {
   color: var(--muted);
   font-size: 13px;

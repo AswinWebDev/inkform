@@ -39,6 +39,8 @@ const PATHS: Record<string, string> = {
   mirror: "M12 3v18M8 7L3 12l5 5V7zM16 7l5 5-5 5V7z",
   match: "M4 6h7v12H4zM15 6h5v12h-5M11 12h4M13 10l2 2-2 2",
   frame: "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 9h6v6H9z",
+  zoomin: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM20 20l-4.8-4.8M10.5 7.8v5.4M7.8 10.5h5.4",
+  zoomout: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM20 20l-4.8-4.8M7.8 10.5h5.4",
   restart: "M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4",
   focus: "M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4",
   sidebar: "M4 5h16v14H4zM9 5v14",

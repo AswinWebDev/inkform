@@ -14,7 +14,7 @@ const R2D = 180 / Math.PI;
  * deltas are drawing-frame offsets. They drive the part's hidden controls
  * (`<part>__ux` …), which preview instantly and commit as one undo step.
  */
-export function PartGizmo({ objKey, partId, transform }: { objKey: string; partId: string; transform: PartTransform }) {
+export function PartGizmo({ objKey, partId, transform, center }: { objKey: string; partId: string; transform: PartTransform; center?: [number, number, number] }) {
   const mode = useStore((s) => s.gizmo);
   // the handle's helper expects to live at the scene root; only its target sits in the object's frame
   const scene = useThree((s) => s.scene);
@@ -23,13 +23,17 @@ export function PartGizmo({ objKey, partId, transform }: { objKey: string; partI
   const [proxy, setProxy] = useState<THREE.Object3D | null>(null);
   const start = useRef<{ pos: THREE.Vector3; quat: THREE.Quaternion; values: Record<string, number>; last: Record<string, number> } | null>(null);
 
-  // follow the part while nobody is dragging
+  // follow the part while nobody is dragging: move arrows sit in the middle of the part (where people
+  // look and grab), the turn and size handles on the point it turns and grows about
+  const centerKey = center?.map((v) => v.toFixed(4)).join(",");
   useEffect(() => {
     if (!proxy || start.current) return;
-    proxy.position.set(transform.pivot[0] + transform.move[0], transform.pivot[1] + transform.move[1], transform.pivot[2] + transform.move[2]);
+    if (mode === "translate" && center) proxy.position.set(center[0], center[1], center[2]);
+    else proxy.position.set(transform.pivot[0] + transform.move[0], transform.pivot[1] + transform.move[1], transform.pivot[2] + transform.move[2]);
     proxy.quaternion.identity();
     proxy.scale.set(1, 1, 1);
-  }, [proxy, transform]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proxy, transform, mode, centerKey]);
 
   // the camera must not move while the pointer is on a handle (it would grab the drag first)
   const [tc, setTc] = useState<{ addEventListener: (t: string, f: (e: { value: unknown }) => void) => void; removeEventListener: (t: string, f: (e: { value: unknown }) => void) => void } | null>(null);
@@ -76,7 +80,7 @@ export function PartGizmo({ objKey, partId, transform }: { objKey: string; partI
           ref={setTc as never}
           object={proxy}
           mode={mode}
-          size={0.75}
+          size={mode === "translate" ? 1.1 : 0.9}
           onMouseDown={() => {
             const values = current();
             start.current = { pos: proxy.position.clone(), quat: proxy.quaternion.clone(), values, last: values };

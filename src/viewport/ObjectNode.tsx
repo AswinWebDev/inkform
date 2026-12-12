@@ -1,5 +1,5 @@
 import { Line } from "@react-three/drei";
-import { useFrame, type ThreeEvent } from "@react-three/fiber";
+import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { normalizeStrokes } from "../../shared/geometry.ts";
@@ -7,7 +7,9 @@ import { effectiveObjectMotion, effectivePartMotion, objectMotionAt } from "../.
 import { spinRotors, type V3 } from "../../shared/rotor.ts";
 import { computeTransforms } from "../../shared/transform.ts";
 import {
+  commitParams,
   commitTransform,
+  previewParams,
   previewTransform,
   requestFocus,
   select,
@@ -18,11 +20,10 @@ import {
   type SceneObject,
   type Transform3,
 } from "../state/store.ts";
+import { boxCenter, carriedBy, localDelta, objectDragPosition, partFrame, partMoveValues, slidePlane } from "./drag.ts";
 import { PartGizmo } from "./PartGizmo.tsx";
 import { PartNode } from "./PartNode.tsx";
 import { isRestoring, objectGroups } from "./registry.ts";
-
-const GROUND = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 function partIdOf(o: THREE.Object3D | null): string | null {
   let cur: THREE.Object3D | null = o;
@@ -90,6 +91,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
   /** whole-object motion sits between placement and parts, so settling ignores it */
   const motion = useRef<THREE.Group>(null);
   const readOnly = useStore((s) => s.readOnly);
+  const dragging = useStore((s) => s.dragging);
+  const camControls = useThree((s) => s.controls) as { enabled: boolean } | null;
   // the part with a move / rotate / scale handle, if it belongs to this object
   const gizmoPart = useStore((s) => (s.gizmo && s.selection?.key === object.key && s.selection.partIds.length === 1 && !s.readOnly ? s.selection.partIds[0]! : null));
   const target = useRef(new THREE.Vector3());
@@ -145,6 +148,8 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
     const o = oriented.current;
     const off = offset.current;
     if (!o || !off || object.parts.length === 0) return;
+    // not while something is being dragged: the frame the drag works in would slide under the pointer
+    if (useStore.getState().dragging) return;
     off.updateWorldMatrix(true, true);
     const box = new THREE.Box3();
     o.traverse((c) => {
@@ -172,7 +177,7 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
   useEffect(() => {
     const id = window.setTimeout(settle, 140);
     return () => window.clearTimeout(id);
-  }, [settle, loadTick, object.values, object.status]);
+  }, [settle, loadTick, object.values, object.status, dragging]);
 
   // a rebuilt drawing (same card, new server object) gets framed again
   useEffect(() => {
@@ -249,17 +254,39 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
     };
   }, [object.key]);
 
+  /** The middle of a part (where its move arrows sit); mirrored parts keep their attachment point. */
+  const gizmoCenter = (id: string): V3 | undefined => boxCenter(boxes.current.get(id), object.parts.find((x) => x.id === id)?.mirror);
+
   // ---------------------------------------------------------------- pointer: tap selects, drag places
+  // A drag moves the whole object along the floor; with Move on, dragging the selected part (or anything
+  // attached to it) moves that part instead. Either way the point you grabbed stays under the pointer.
   const drag = useRef<{
     x: number;
     y: number;
-    ground: THREE.Vector3;
+    /** the grabbed point, world space */
+    grab: THREE.Vector3;
+    /** the surface the grabbed point slides on */
+    plane: THREE.Plane;
     pos: [number, number];
     partId: string | null;
     before: Transform3;
     moved: boolean;
     pointerId: number;
+    /** moving one part: its id, the frame of the piece that was hit, its move controls at the start and now */
+    movePart?: string;
+    frame?: THREE.Object3D;
+    partBefore?: Record<string, number>;
+    partLast?: Record<string, number>;
   } | null>(null);
+
+  /** The part that Move is on for this object, when `hit` is that part or attached to it. */
+  const movingPart = (hit: string | null) => {
+    const s = useStore.getState();
+    const sel = s.selection;
+    if (readOnly || s.gizmo !== "translate" || !hit || sel?.key !== object.key || sel.partIds.length !== 1) return null;
+    const id = sel.partIds[0]!;
+    return carriedBy(object.parts, id, hit) && object.params.some((p) => p.id === `${id}__ux`) ? id : null;
+  };
 
   const onPointerDown = (e: ThreeEvent<PointerEvent>) => {
     if (object.status !== "ready" && object.parts.length === 0) return;
@@ -267,17 +294,30 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
     if (onGizmo(e.object)) return;
     e.stopPropagation();
     const partId = partIdOf(e.object);
-    const hit = new THREE.Vector3();
-    e.ray.intersectPlane(GROUND, hit);
+    // a press on an object is a drag or a tap, never the start of an orbit: stop the camera at once (it
+    // would turn with the first few pixels of the drag). Touch keeps it, so two fingers can still pinch.
+    if (!readOnly && camControls && e.pointerType !== "touch") camControls.enabled = false;
+    const movePart = movingPart(partId);
+    // a part slides in the plane facing the camera, the object along the floor at the height you grabbed it
+    const plane = slidePlane(movePart ? "part" : "object", e.point, e.camera.getWorldDirection(new THREE.Vector3()));
+    const values = useStore.getState().objects.find((o) => o.key === object.key)?.values ?? object.values;
     drag.current = {
       x: e.clientX,
       y: e.clientY,
-      ground: hit,
+      grab: e.point.clone(),
+      plane,
       pos: [...object.position] as [number, number],
       partId,
       before: transformOf(object),
       moved: false,
       pointerId: e.pointerId,
+      ...(movePart && oriented.current
+        ? {
+            movePart,
+            frame: partFrame(e.object, oriented.current),
+            partBefore: Object.fromEntries(["ux", "uy", "uz"].map((k) => [`${movePart}__${k}`, values[`${movePart}__${k}`] ?? 0])),
+          }
+        : {}),
     };
     (e.target as unknown as Element).setPointerCapture?.(e.pointerId);
   };
@@ -286,14 +326,23 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
     const d = drag.current;
     if (!d) return;
     if (readOnly) return;
-    if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
+    if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < (d.movePart ? 3 : 6)) return;
     if (!d.moved) {
       d.moved = true;
       setDragging(true);
     }
     const hit = new THREE.Vector3();
-    if (!e.ray.intersectPlane(GROUND, hit)) return;
-    previewTransform(object.key, { position: [d.pos[0] + hit.x - d.ground.x, d.pos[1] + hit.z - d.ground.z] });
+    if (!e.ray.intersectPlane(d.plane, hit)) return;
+    if (d.movePart && d.partBefore && d.frame) {
+      // the pointer's travel in the drawing's own frame (where the part's move controls live), seen
+      // through the piece that was hit: a mirrored twin's frame is flipped, so the twin follows the pointer
+      d.frame.updateWorldMatrix(true, false);
+      const next = partMoveValues(d.movePart, d.partBefore, localDelta(d.frame.matrixWorld, d.grab, hit));
+      d.partLast = next;
+      previewParams(object.key, next);
+      return;
+    }
+    previewTransform(object.key, { position: objectDragPosition(d.pos, d.grab, hit) });
   };
 
   const onPointerUp = (e: ThreeEvent<PointerEvent>) => {
@@ -302,9 +351,11 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
     e.stopPropagation();
     (e.target as unknown as Element).releasePointerCapture?.(d.pointerId);
     drag.current = null;
+    if (camControls && !useStore.getState().dragging) camControls.enabled = true;
     if (d.moved) {
       setDragging(false);
-      commitTransform(object.key, d.before);
+      if (d.movePart && d.partBefore) commitParams(object.key, d.partBefore, d.partLast ?? d.partBefore);
+      else commitTransform(object.key, d.before);
     } else {
       select(object.key, d.partId ? [d.partId] : []);
     }
@@ -319,12 +370,13 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
       onPointerOver={(e) => {
         if (onGizmo(e.object)) return;
         e.stopPropagation();
         const pid = partIdOf(e.object);
         if (pid) setHover({ key: object.key, partId: pid });
-        document.body.style.cursor = readOnly ? "pointer" : "grab";
+        document.body.style.cursor = readOnly ? "pointer" : movingPart(pid) ? "move" : "grab";
       }}
       onPointerOut={() => {
         setHover(null);
@@ -353,7 +405,9 @@ export function ObjectNode({ object, showSketch }: { object: SceneObject; showSk
             />
           ))}
           <GhostSketch object={object} show={showSketch || object.status === "generating" || object.status === "failed"} />
-          {gizmoPart && transforms.get(gizmoPart) ? <PartGizmo objKey={object.key} partId={gizmoPart} transform={transforms.get(gizmoPart)!} /> : null}
+          {gizmoPart && transforms.get(gizmoPart) ? (
+            <PartGizmo objKey={object.key} partId={gizmoPart} transform={transforms.get(gizmoPart)!} center={gizmoCenter(gizmoPart)} />
+          ) : null}
         </group>
         </group>
       </group>
