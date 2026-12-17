@@ -170,6 +170,60 @@ the screen for screenshots and demos; the object list folds into thumbnails. The
 (or `+` / `−`) move the camera in and out, alongside the mouse wheel, trackpad pinch and **Show everything**
 (`F`).
 
+## Use hands (optional)
+
+**Use hands** in the top bar turns on the webcam and lets your hands do what the mouse does; the mouse, pen
+and touch keep working, and hands stay off until you ask. A pinch is the mouse button: pinch to put the pen
+down and draw, drag a shape corner to corner, drag a box around something in a photo, slide a slider, move
+a part with Move on, or orbit the 3D view; let go to lift it. Hold your index fingertip still on any button
+for about a second (a ring fills) to press it, or pinch quickly on it; holding still on a part selects it,
+and a quick pinch on empty space in the 3D view lets it go, as a click there does.
+A polygon gets a quick pinch per corner and ends with a held pinch or **Done**.
+
+| Hold up (thumb folded in) | On the drawing pad | In the 3D view (a part selected) |
+|---|---|---|
+| ☝ one finger | Pen | (nothing: pointing chooses parts) |
+| ✌ two fingers | Eraser | Move |
+| three fingers | Move a line | Turn |
+| ✊ a fist | | Handle off |
+
+A chip by your hand fills as you hold a sign (about 0.7 s, longer over the drawing, where pointing is how
+you aim), and the tool flashes when it is picked. A sign only counts with the thumb folded in, as when
+counting on your fingers: a hand aiming to pinch holds its thumb out and is never read as a sign; nor is the
+pose you pressed a button with, or the one your hand opens into after a pinch. With both hands in view, the
+hand you are not drawing with picks tools faster (about 0.45 s), and the drawing hand's poses are ignored.
+
+**Two hands** pinching over the 3D view: spread them apart or together to zoom, turn them like a wheel to
+spin the view, move both up or down to tilt it (sideways to orbit). Each starts only once it is clearly
+meant, so a zoom does not wobble the view.
+
+Pinches are read in 3D (MediaPipe's world landmarks, in metres), not from the picture: a hand turned to the
+camera hides one fingertip behind the other and looks like a pinch in 2D at many angles (a relaxed hand did
+at 38 of 285 tried), never in 3D. A fist is never a pinch, however close its thumb is to the index tip. A
+pinch must close for 60 ms to count and open for 90 ms to let go, so a glimpse presses nothing and a
+flicker never lifts the pen. While pinched, the pen follows the hand (the index knuckle), not the fingers,
+so squeezing or letting go does not hook the line, and a pinch lets go where it was while closed (opening
+the fingers slides the fingertip away): a quick pinch that barely moved lets go exactly where it pressed, so
+the 3D view counts it as a click, and a drag there (an orbit) never does. Open the app with `?handsdebug` to see each hand's
+reading beside it (`gap 0.45 3D · open · 2 up`): pinches close below 0.33 and open above 0.5 (`PINCH` in
+`src/hands/gestures.ts`), tuned on the author's hands in ECLIPSE.
+
+Your hands are drawn as outlines with a bright fingertip dot on a layer above every menu and control, so
+nothing hides them. The camera picture is never shown, uploaded, stored or logged: it stays in a video
+element that is never on the page, and only 21 points per hand leave MediaPipe's Hand Landmarker (served
+by this app, `npm run hands:model` fetches it). The page's Content-Security-Policy (production and the dev
+server) keeps every request on this origin, so the tracking library's usage logger can't reach its endpoint
+either. The camera stops when hands are turned off or the tab stays hidden for 30 s.
+
+How it works (`src/hands/`): `camera.ts` runs the tracker on new frames only; `registry.ts` keeps each
+hand's identity, confirms new hands over three frames and lets a lost one coast; `tracking.ts` smooths with
+a One Euro filter; `gestures.ts` reads pinches and holds; `signs.ts` counts fingers; `router.ts` turns hands
+into presses, drags and two-hand view moves; `dom.ts` hands them to the page: the draw pad gets the same
+down / move / up calls as the pointer, everything else real pointer events. The tracking approach comes from
+the author's own ECLIPSE. Open the app with `?sim` for simulated hands in 3D (`synthetic.ts`: poses such as
+`point`, `two`, `fist`, `relaxed`, at any angle), scripted from the console with `window.inkformHands`
+(the camera is never opened).
+
 ## Measured (Apple M4, Venice API, December 2026)
 
 | What | Result |
@@ -214,7 +268,7 @@ docker run -p 8080:8080 -e VENICE_API_KEY=... -v inkform-data:/data inkform
 ## Tests and evaluation
 
 ```bash
-npm test                                         # core logic: expressions, compiler, transforms, panel validation, photo figures, moving and zoom
+npm test                                         # core logic: expressions, compiler, transforms, panel validation, photo figures, moving and zoom, hands
 npm run typecheck
 npx tsx scripts/blender-smoke.ts                 # Blender builds two hand-written models and renders previews
 npm run eval -- deepseek-v4-1-flash off          # all fixture sketches → plans → Blender renders → contact sheet
@@ -268,4 +322,5 @@ scripts/        Smoke tests, evaluation, fixture generator
 Made by Aswin Vinod. Built with OpenUI (`@openuidev/react-lang`), Blender 4.5, three.js / React Three
 Fiber, perfect-freehand, Venice (DeepSeek V4.1 Flash, MiniMax M4), and Google's MediaPipe Tasks Vision
 (`@mediapipe/tasks-vision`, Apache-2.0) with its Pose Landmarker model (`public/models/pose_landmarker_full.task`,
-from Google's MediaPipe model storage; see its model card for terms).
+from Google's MediaPipe model storage; see its model card for terms) and Hand Landmarker model (fetched into
+`public/models/hand_landmarker.task` by `scripts/fetch-hand-model.mjs`, not committed).

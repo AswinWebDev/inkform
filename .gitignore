@@ -12,3 +12,7 @@ CLAUDE.md
 01_HACKATHON_BRIEF.md
 02_APP_IDEA.md
 docs/SUBMISSION.md
+
+# MediaPipe hand model: fetched by scripts/fetch-hand-model.mjs (npm run hands:model), not committed
+public/models/hand_landmarker.task
+public/models/*.tmp

@@ -4,6 +4,7 @@ import path from "node:path";
 import express, { type Request, type Response } from "express";
 import { FINISHES } from "../shared/plan.ts";
 import { blender, shutdownBlender } from "./blender/pool.ts";
+import { contentSecurityPolicy } from "./csp.ts";
 import { env, ROOT } from "./env.ts";
 import { prewarmPanels, streamPanel } from "./llm/panel.ts";
 import { addDrawn, remix } from "./llm/remix.ts";
@@ -322,8 +323,14 @@ app.use("/assets/objects", (_req, res) => void res.status(404).end());
 
 const dist = path.join(ROOT, "dist");
 if (process.env.NODE_ENV === "production" && fs.existsSync(dist)) {
+  const csp = contentSecurityPolicy();
+  app.use((_req, res, next) => {
+    res.setHeader("Content-Security-Policy", csp);
+    next();
+  });
   app.use(express.static(dist, { index: false, maxAge: "1h" }));
-  app.get(/^\/(?!api\/|assets\/objects\/).*/, (_req, res) => res.sendFile(path.join(dist, "index.html")));
+  // relative to `root`: an absolute path through a hidden folder (an install under ~/.something) is refused by send
+  app.get(/^\/(?!api\/|assets\/objects\/).*/, (_req, res) => res.sendFile("index.html", { root: dist }));
 }
 
 const server = app.listen(env.port, () => {

@@ -2099,3 +2099,65 @@ button:disabled {
 .scroll-row.pad-rail-wrap {
   position: absolute;
 }
+
+/* ------------------------------------------------------------- hands mode */
+/* the hands are drawn above everything: no toolbar, panel or control may ever hide them */
+.hands-layer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 2147483000;
+  pointer-events: none;
+}
+/* top centre, just under the top bar: clear of the pad's tools and history buttons and of the side panels */
+.hands-bar {
+  position: fixed;
+  left: 50%;
+  top: 62px;
+  transform: translateX(-50%);
+  z-index: 2147482000;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(720px, calc(100vw - 32px));
+  padding: 6px 6px 6px 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.hands-bar.compact {
+  padding: 4px 4px 4px 10px;
+  font-size: 12px;
+}
+.hands-bar.problem {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.hands-bar-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: baseline;
+}
+.hands-bar-text strong {
+  color: var(--ink);
+}
+.hands-bar-info {
+  color: var(--ink-3, #8a847b);
+  font-size: 12px;
+}
+@media (max-width: 820px) {
+  .hands-bar-hint {
+    display: none;
+  }
+}
+.pad-poly-done {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 3;
+}

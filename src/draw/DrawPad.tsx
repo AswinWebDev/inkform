@@ -1,6 +1,8 @@
 import { getStroke } from "perfect-freehand";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { normalizeStrokes } from "../../shared/geometry.ts";
+import { useHands } from "../hands/controller.ts";
+import { registerSigns, registerSurface } from "../hands/dom.ts";
 import { addDrawing, closeDraw, generate, getObject, useStore, type RawStroke } from "../state/store.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ScrollRow } from "../ui/ScrollRow.tsx";
@@ -12,6 +14,29 @@ type Tool = "pen" | "eraser" | "move" | "pick" | ShapeTool;
 const DRAFT_KEY = "inkform.draft.v1";
 const SHAPE_IDS = new Set<string>(SHAPE_TOOLS.map((t) => t.id));
 const isShape = (t: Tool): t is ShapeTool => SHAPE_IDS.has(t);
+
+/** Finger signs on the pad (hands mode): hold up one finger for the pen, two for the eraser, three to move a line. */
+const PAD_SIGNS: Record<number, { tool: Tool; label: string; button: string }> = {
+  1: { tool: "pen", label: "Pen", button: "Pen (P)" },
+  2: { tool: "eraser", label: "Eraser", button: "Eraser: wipes whole strokes (E)" },
+  3: { tool: "move", label: "Move a line", button: "Move a line or shape (M)" },
+};
+
+/**
+ * One input to the pad, from a mouse, pen, finger or hand: a point in pad pixels. The pointer
+ * handlers and hands mode (src/hands) both feed onDown / onMove / onUp with these.
+ */
+interface PadInput {
+  x: number;
+  y: number;
+  pressure: number;
+  /** 5: a pen's eraser end */
+  button?: number;
+  shift?: boolean;
+  alt?: boolean;
+  /** points the browser coalesced since the last move (pen and mouse), oldest first */
+  extra?: PadInput[];
+}
 
 const SAMPLES = [
   { id: "plane", label: "Twin-fin plane", emoji: "✈️" },
@@ -294,11 +319,18 @@ export function DrawPad() {
     setStrokes(next);
   };
 
-  const point = (e: React.PointerEvent | PointerEvent): number[] => {
+  /** A point at client coordinates, in pad pixels. */
+  const atClient = (clientX: number, clientY: number, pressure = 0.5): PadInput => {
     const r = canvas.current!.getBoundingClientRect();
-    const pressure = e.pointerType === "pen" ? e.pressure || 0.5 : 0.5;
-    return [Math.round((e.clientX - r.left) * 10) / 10, Math.round((e.clientY - r.top) * 10) / 10, pressure];
+    return { x: Math.round((clientX - r.left) * 10) / 10, y: Math.round((clientY - r.top) * 10) / 10, pressure };
   };
+  const fromEvent = (e: React.PointerEvent | PointerEvent): PadInput => ({
+    ...atClient(e.clientX, e.clientY, e.pointerType === "pen" ? e.pressure || 0.5 : 0.5),
+    button: e.button,
+    shift: e.shiftKey,
+    alt: e.altKey,
+  });
+  const point = (i: PadInput): number[] => [i.x, i.y, i.pressure];
   const xy = (p: number[]): Pt => [p[0]!, p[1]!];
   const newId = () => `s${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
@@ -372,13 +404,8 @@ export function DrawPad() {
     setTool("pen");
   };
 
-  const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const onDown = (e: PadInput) => {
     if (replaying) return;
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      /* some pens and synthetic events have no capturable pointer; drawing still works */
-    }
     const p = point(e);
     if (tool === "eraser" || e.button === 5) {
       erasing.current = { removed: false, before: strokes };
@@ -410,7 +437,7 @@ export function DrawPad() {
       return;
     }
     if (isShape(tool)) {
-      shaping.current = { a: xy(p), b: xy(p), square: e.shiftKey, center: e.altKey };
+      shaping.current = { a: xy(p), b: xy(p), square: !!e.shift, center: !!e.alt };
       return;
     }
     current.current = { id: newId(), points: [p] };
@@ -424,7 +451,7 @@ export function DrawPad() {
     return pts ? { id: "preview", points: pts, shape: tool } : null;
   };
 
-  const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const onMove = (e: PadInput) => {
     if (erasing.current) {
       eraseAt(point(e));
       return;
@@ -448,14 +475,13 @@ export function DrawPad() {
       return;
     }
     if (shaping.current) {
-      Object.assign(shaping.current, { b: xy(p), square: e.shiftKey, center: e.altKey });
+      Object.assign(shaping.current, { b: xy(p), square: !!e.shift, center: !!e.alt });
       draw(strokes, shapePreview());
       return;
     }
     const s = current.current;
     if (!s) return;
-    const events = typeof e.nativeEvent.getCoalescedEvents === "function" ? e.nativeEvent.getCoalescedEvents() : [e.nativeEvent];
-    for (const ev of events.length ? events : [e.nativeEvent]) s.points.push(point(ev));
+    for (const ev of e.extra?.length ? e.extra : [e]) s.points.push(point(ev));
     draw(strokes, s);
   };
 
@@ -580,6 +606,51 @@ export function DrawPad() {
     return () => window.removeEventListener("keydown", onKey, true);
   });
 
+  // hands mode: a pinch is the pen. The hand gets the same onDown / onMove / onUp as the pointer
+  // (constant pressure, like a mouse); a pinch held still finishes a polygon.
+  const handsOn = useHands((s) => s.status === "on");
+  const atClientRef = useRef(atClient);
+  atClientRef.current = atClient;
+  const forHands = useRef({ onDown, onMove, onUp, hold: () => {}, tool, choose });
+  forHands.current = {
+    onDown,
+    onMove,
+    onUp,
+    hold: () => {
+      if (tool === "polygon" && corners.length >= 3) finishPolygon();
+    },
+    tool,
+    choose,
+  };
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el) return;
+    return registerSurface({
+      el,
+      down: (p) => forHands.current.onDown(atClientRef.current(p.x, p.y)),
+      move: (p) => forHands.current.onMove(atClientRef.current(p.x, p.y)),
+      up: () => forHands.current.onUp(),
+      hold: () => forHands.current.hold(),
+    });
+  }, []);
+  // finger signs pick the pen, eraser or line mover while the pad is open
+  useEffect(
+    () =>
+      registerSigns({
+        label: (count) => PAD_SIGNS[count]?.label ?? null,
+        current: () => Number(Object.keys(PAD_SIGNS).find((k) => PAD_SIGNS[Number(k)]!.tool === forHands.current.tool) ?? NaN) || null,
+        apply: (count) => {
+          const sign = PAD_SIGNS[count];
+          if (sign) forHands.current.choose(sign.tool);
+        },
+        button: (count) => {
+          const name = PAD_SIGNS[count]?.button;
+          return name ? document.querySelector(`.pad-rail button[aria-label="${name}"]`) : null;
+        },
+      }),
+    [],
+  );
+
   /** Loads a sample and replays it stroke by stroke, like someone drawing it. */
   const loadSample = async (id: string) => {
     if (replay.current) cancelAnimationFrame(replay.current);
@@ -677,8 +748,20 @@ export function DrawPad() {
             ref={canvas}
             className={`pad-canvas tool-${tool}`}
             style={{ width: size[0], height: size[1] }}
-            onPointerDown={onDown}
-            onPointerMove={onMove}
+            onPointerDown={(e) => {
+              if (replaying) return;
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                /* some pens and synthetic events have no capturable pointer; drawing still works */
+              }
+              onDown(fromEvent(e));
+            }}
+            onPointerMove={(e) => {
+              const n = e.nativeEvent;
+              const coalesced = typeof n.getCoalescedEvents === "function" ? n.getCoalescedEvents() : [];
+              onMove({ ...fromEvent(e), extra: coalesced.map(fromEvent) });
+            }}
             onPointerUp={onUp}
             onPointerCancel={onUp}
             onDoubleClick={() => tool === "polygon" && corners.length >= 3 && finishPolygon()}
@@ -730,6 +813,11 @@ export function DrawPad() {
               </button>
               {crop ? <span className="pad-photo-note">The photo goes with your drawing</span> : null}
             </div>
+          ) : null}
+          {handsOn && tool === "polygon" && corners.length >= 3 ? (
+            <button type="button" className="primary small pad-poly-done" onClick={() => finishPolygon()} title="Finish the polygon (or hold the pinch still)">
+              <Icon name="check" /> Done
+            </button>
           ) : null}
           {pick ? (
             <div className="pad-pick-card" role="dialog" aria-label="Picked item">

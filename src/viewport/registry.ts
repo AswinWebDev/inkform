@@ -47,3 +47,24 @@ export function useRegistryVersion(): number {
     () => version,
   );
 }
+
+/** A step of two-hand view control: zoom by a factor, turn about the object (azimuth) and tilt (polar), in radians. */
+export interface ViewNav {
+  zoom: number;
+  azimuth: number;
+  polar: number;
+}
+
+/**
+ * Moving the 3D view with two hands. Set by the camera rig while the view is mounted; returns false
+ * when there is no view.
+ */
+let navigator3d: ((n: ViewNav) => void) | null = null;
+export function setNavigator(f: ((n: ViewNav) => void) | null) {
+  navigator3d = f;
+}
+export function navigateView(n: ViewNav): boolean {
+  if (!navigator3d || ![n.zoom, n.azimuth, n.polar].every(Number.isFinite) || n.zoom <= 0) return false;
+  navigator3d(n);
+  return true;
+}

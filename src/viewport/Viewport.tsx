@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { clearSelection, useStore } from "../state/store.ts";
 import { ObjectNode } from "./ObjectNode.tsx";
-import { objectGroups, partMeshes, useRegistryVersion } from "./registry.ts";
+import { objectGroups, partMeshes, setNavigator, useRegistryVersion } from "./registry.ts";
 import { zoomStep } from "./drag.ts";
 
 export const PAPER = "#f3eee4";
@@ -182,6 +182,18 @@ function CameraRig() {
     void controls.dolly(zoomStep(controls.distance, zoom.dir), true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoom?.n]);
+
+  // two hands: pinching apart (or together) zooms by how far they moved (the distance shrinks by that
+  // factor); turning them, or moving both, turns and tilts the view about what it looks at
+  useEffect(() => {
+    setNavigator(({ zoom, azimuth, polar }) => {
+      const controls = ref.current;
+      if (!controls || useStore.getState().dragging) return;
+      if (zoom !== 1) void controls.dolly(controls.distance * (1 - 1 / zoom), false);
+      if (azimuth || polar) void controls.rotate(azimuth, polar, false);
+    });
+    return () => setNavigator(null);
+  }, []);
 
   return (
     <CameraControls

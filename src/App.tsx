@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DrawPad } from "./draw/DrawPad.tsx";
+import { HandsButton, HandsLayer } from "./hands/HandsLayer.tsx";
 import { EXPORT_FORMATS, exportScene, type ExportFormat } from "./export.ts";
 import {
   clearScene,
@@ -49,6 +50,7 @@ function TopBar({ showSketch, setShowSketch }: { showSketch: boolean; setShowSke
         <span className="brand-tag">draw it · Blender builds it · tap to tweak</span>
       </a>
       <ScrollRow className="topbar-actions" wrapClassName="topbar-scroll">
+        <HandsButton />
         {hasReady ? (
           <>
             <button type="button" className="tool" onClick={() => zoomCamera(-1)} title="Zoom out (−)" aria-label="Zoom out">
@@ -289,6 +291,7 @@ export function App() {
       </main>
       {booted && drawOpen && !readOnly ? <DrawPad /> : null}
       <Toasts />
+      <HandsLayer />
     </div>
   );
 }
