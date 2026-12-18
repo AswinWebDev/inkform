@@ -46,6 +46,11 @@ export interface HandIn {
   closed: boolean;
   /** hand scale in pixels (wrist to middle knuckle) */
   scale: number;
+  /**
+   * The hand is showing a finger sign that means something here: holding still over the 3D view
+   * is then the sign being held, not a press on the part under the fingertip (buttons still press).
+   */
+  signing?: boolean;
 }
 
 export type Probe<E> = (p: Pt, forPress: boolean) => Target<E>;
@@ -262,7 +267,7 @@ export class HandRouter<E = unknown> {
       }
       // holding the fingertip still on a button presses it
       const under = probe(h.tip, false);
-      const target = dwellable(under) ? under : null;
+      const target = dwellable(under) && !(h.signing && under.kind === "scene") ? under : null;
       const r = this.dwell.update(h.id, target, now, sameTarget);
       out.dwell = r.progress;
       out.dwellTarget = target;

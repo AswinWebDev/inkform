@@ -11,7 +11,7 @@ import { handScale, lm, palmCenter, TIP, type Landmarks, type Pt, type World } f
 import { PinchCursor, PinchReader, type PinchState } from "./gestures.ts";
 import { camToScreen, inPlay } from "./registry.ts";
 import { HandRouter, type CursorOut, type HandIn } from "./router.ts";
-import { fingersUp, SIGN, SignReader, thumbTucked, type SignIn } from "./signs.ts";
+import { countOf, fingerMask, SIGN, SignReader, thumbIn, type SignIn } from "./signs.ts";
 import { SimHands } from "./sim.ts";
 
 export type HandsStatus = CameraState;
@@ -38,8 +38,8 @@ export interface HandsFrame {
   signs: { id: number; count: number; label: string; k: number; at: Pt }[];
   /** a sign that just picked something, for a moment */
   picked: { id: number; label: string; at: Pt; t: number } | null;
-  /** what each hand reads as (shown with ?handsdebug) */
-  readings: { id: number; at: Pt; pinch: PinchState; count: number }[];
+  /** what each hand reads as (shown with ?handsdebug): pinch, fingers up, thumb, and what its sign is doing */
+  readings: { id: number; at: Pt; pinch: PinchState; count: number; thumb: number; sign: string }[];
 }
 
 /** ?handsdebug: each hand's pinch reading and finger count are drawn beside it, for tuning on real hands. */
@@ -58,16 +58,12 @@ let pinches = new PinchReader();
 let pens = new PinchCursor();
 let signs = new SignReader();
 const dom = new DomHands();
-/** the hand that last pressed something: while both hands are in view, the other one signs */
+/** the hand that last pressed something: while both hands are in view, the other one signs faster */
 let drawingHand: number | null = null;
 /** when each hand's pinch was last closed (signs wait until the hand has unfolded) */
 const lastClosed = new Map<number, number>();
-/**
- * Hands just out of a pinch, with the count they settled into once unfolded (null until then): if
- * their first sign is that same pose, it is how the hand opened, not a sign, and is spent. A hand
- * that changes pose after letting go is signing on purpose.
- */
-const outOfPinch = new Map<number, number | null>();
+/** until when each hand counts as showing a sign that means something (a misread frame keeps it) */
+const signingUntil = new Map<number, number>();
 let picked: HandsFrame["picked"] = null;
 let raf = 0;
 let ticker: ReturnType<typeof setInterval> | null = null;
@@ -94,80 +90,104 @@ function frame(): void {
   const ids = new Set(screen.map((h) => h.id));
   const pinch = pinches.update(screen, now);
   pens.keep(ids);
-  const counts = new Map(screen.map((h) => [h.id, fingersUp(h.lm, h.world)]));
+  // the draw pad's signs while it is open, else the 3D view's
+  const handler = activeSigns() ?? sceneSigns;
+  const reads = new Map<number, Reading>(
+    screen.map((h) => {
+      const mask = fingerMask(h.lm, h.world);
+      const thumb = thumbIn(h.lm, h.world);
+      return [h.id, { mask, count: countOf(mask), thumb, tucked: thumb >= SIGN.thumbAcross }];
+    }),
+  );
   const hands: HandIn[] = screen.map((h) => {
     const p = pinch.get(h.id)!;
+    const r = reads.get(h.id)!;
     if (p.closed) {
       lastClosed.set(h.id, now);
-      outOfPinch.set(h.id, null);
+      signs.pinched(h.id, r.mask, now);
     }
-    return { id: h.id, tip: lm(h.lm, TIP), cursor: pens.update(h.id, h.lm, p.closed, p.gap), closed: p.closed, scale: handScale(h.lm) };
+    // showing a sign that means something here: held still over the 3D view, it is the sign being
+    // held, not a press on the part under the fingertip (through a misread frame or two as well)
+    if (!p.closed && r.tucked && handler.label(r.count) !== null && handler.current() !== r.count) signingUntil.set(h.id, now + SIGN.graceMs);
+    const signing = !p.closed && now <= (signingUntil.get(h.id) ?? -Infinity);
+    return { id: h.id, tip: lm(h.lm, TIP), cursor: pens.update(h.id, h.lm, p.closed, p.gap), closed: p.closed, scale: handScale(h.lm), signing };
   });
   for (const id of [...lastClosed.keys()]) if (!ids.has(id)) lastClosed.delete(id);
-  for (const id of [...outOfPinch.keys()]) if (!ids.has(id)) outOfPinch.delete(id);
+  for (const id of [...signingUntil.keys()]) if (!ids.has(id)) signingUntil.delete(id);
   const { actions, cursors } = router.step(hands, probe, now);
-  // the hand that presses is the drawing hand; the pose it pressed with is no sign
+  // the hand that presses is the drawing hand; the pose it pressed with is no sign (until it moves away)
   for (const a of actions)
     if (a.type === "down" || a.type === "press") {
       drawingHand = a.hand;
-      signs.spend(a.hand, counts.get(a.hand) ?? -1);
+      const h = screen.find((x) => x.id === a.hand);
+      signs.spend(a.hand, reads.get(a.hand)?.count ?? -1, h ? palmCenter(h.lm) : undefined, now);
     }
   dom.run(actions);
-  const signed = readSigns(screen, pinch, counts, cursors, now);
+  const why = new Map<number, string>();
+  const signed = readSigns(screen, pinch, reads, cursors, now, handler, why);
   const f: HandsFrame = {
     hands: screen,
     cursors,
     flash: dom.flash,
     signs: signed,
     picked: picked && now - picked.t < 900 ? picked : null,
-    readings: screen.map((h) => ({ id: h.id, at: palmCenter(h.lm), pinch: pinch.get(h.id)!, count: counts.get(h.id) ?? 0 })),
+    readings: screen.map((h) => {
+      const r = reads.get(h.id)!;
+      return { id: h.id, at: palmCenter(h.lm), pinch: pinch.get(h.id)!, count: r.count, thumb: r.thumb, sign: why.get(h.id) ?? "" };
+    }),
   };
   for (const l of listeners) l(f);
   lastFrame = f;
 }
 
+/** What a hand's fingers read as this frame. */
+interface Reading {
+  mask: number;
+  count: number;
+  /** how far the thumb is folded in (thumbIn); a sign needs at least SIGN.thumbAcross */
+  thumb: number;
+  tucked: boolean;
+}
+
 /**
- * Finger signs: which hands may sign now, how far each is, and the pick when one completes. While
- * both hands are in view and one has been drawing, only the other one signs (and faster); a hand
- * signs only when open (not pinching nor about to), still, not pressing or aiming at a button, and
- * not just after a pinch.
+ * Finger signs: which hands may sign now, how far each is, and the pick when one completes. A hand
+ * signs when its thumb is folded in, clear of the index tip, and the hand is still (a misread frame
+ * or two is forgiven), and not while it pinches or just after, presses, zooms or aims at a button.
+ * While both hands are in view and one has been drawing, the other one signs faster. `why` gets each
+ * hand's sign state in words, for ?handsdebug.
  */
-function readSigns(screen: { id: number; lm: Landmarks; world: World | null; speed: number }[], pinch: Map<number, PinchState>, counts: Map<number, number>, cursors: CursorOut<Element>[], now: number): HandsFrame["signs"] {
-  // the draw pad's signs while it is open, else the 3D view's
-  const handler = activeSigns() ?? sceneSigns;
+function readSigns(screen: { id: number; lm: Landmarks; world: World | null; speed: number }[], pinch: Map<number, PinchState>, reads: Map<number, Reading>, cursors: CursorOut<Element>[], now: number, handler: SignHandler, why: Map<number, string>): HandsFrame["signs"] {
   const two = screen.length === 2 && drawingHand !== null && screen.some((h) => h.id === drawingHand);
+  const debug = isDebug();
   const ins: SignIn[] = screen.map((h) => {
     const p = pinch.get(h.id)!;
+    const r = reads.get(h.id)!;
     const c = cursors.find((x) => x.id === h.id);
     const other = two && h.id !== drawingHand;
-    const eligible =
-      !(two && h.id === drawingHand) &&
-      !p.closed &&
-      (p.gap >= SIGN.openGap || p.fist) &&
-      // counting on your fingers folds the thumb in; a hand aiming to pinch holds it out
-      thumbTucked(h.lm, h.world) &&
-      !!c &&
-      !c.pressing &&
-      !c.zooming &&
-      c.dwell === 0 &&
-      now - (lastClosed.get(h.id) ?? -Infinity) >= SIGN.afterPinchMs &&
-      h.speed <= SIGN.stillPerSec;
-    // the pose a hand settles into coming out of a pinch is how it opened, not a sign
-    if (outOfPinch.has(h.id) && !p.closed && now - (lastClosed.get(h.id) ?? -Infinity) >= SIGN.afterPinchMs) {
-      const count = counts.get(h.id) ?? -1;
-      const settled = outOfPinch.get(h.id) ?? count;
-      outOfPinch.set(h.id, settled);
-      if (count !== settled) outOfPinch.delete(h.id);
-      else if (eligible) {
-        outOfPinch.delete(h.id);
-        signs.spend(h.id, count);
-      }
-    }
+    const justPinched = now - (lastClosed.get(h.id) ?? -Infinity) < SIGN.afterPinchMs;
+    const blocked = !c || p.closed || c.pressing || c.zooming || c.dwell > 0 || justPinched;
+    const apart = p.gap >= SIGN.openGap || p.fist;
+    const still = h.speed <= SIGN.stillPerSec;
+    // counting on your fingers folds the thumb in; a hand aiming to pinch holds it out
+    const ready = r.tucked && apart && still;
+    if (debug)
+      why.set(
+        h.id,
+        p.closed ? "pinching" : justPinched ? "just pinched" : c?.pressing ? "pressing" : c?.zooming ? "zooming" : c && c.dwell > 0 ? "on a button" : !r.tucked ? "thumb out" : !apart ? "thumb at the index tip" : !still ? "moving" : "",
+      );
     // over the drawing, pointing is aiming: a sign there must be held longer
     const overDrawing = !!c && probe(c.p, false).kind === "surface";
-    return { id: h.id, count: counts.get(h.id) ?? 0, eligible, holdMs: other ? SIGN.otherHandMs : SIGN.holdMs * (overDrawing ? SIGN.overDrawing : 1) };
+    return { id: h.id, count: r.count, mask: r.mask, blocked, ready, holdMs: other ? SIGN.otherHandMs : SIGN.holdMs * (overDrawing ? SIGN.overDrawing : 1), at: palmCenter(h.lm), scale: handScale(h.lm) };
   });
   const { shown, fired } = signs.update(ins, now, (n) => handler.label(n) !== null && handler.current() !== n);
+  if (debug)
+    for (const h of screen) {
+      if (why.get(h.id)) continue;
+      const r = reads.get(h.id)!;
+      const label = handler.label(r.count);
+      const s = shown.find((x) => x.id === h.id);
+      why.set(h.id, s ? `${label} ${Math.round(s.k * 100)}%` : label === null ? "means nothing here" : handler.current() === r.count ? `already ${label}` : signs.isSpent(h.id) ? "spent: change count or move away" : "settling");
+    }
   const out: HandsFrame["signs"] = [];
   for (const s of shown) {
     const h = screen.find((x) => x.id === s.id)!;
@@ -229,7 +249,7 @@ function begin(src: HandSource): void {
   signs = new SignReader();
   drawingHand = null;
   lastClosed.clear();
-  outOfPinch.clear();
+  signingUntil.clear();
   picked = null;
   patchPointerCapture();
   setSceneHover(() => {

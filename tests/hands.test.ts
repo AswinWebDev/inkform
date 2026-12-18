@@ -7,10 +7,11 @@ import { test } from "node:test";
 import { cameraError, CameraHands } from "../src/hands/camera.ts";
 import { dist, handScale, handScale3, lm, palmCenter, pinchHand, pointHand, TIP, uprightHand, type Landmarks, type Pt } from "../src/hands/geometry.ts";
 import { cursorPoint, Dwell, DWELL, indexReach3, PINCH, PinchCursor, PinchHold, pinchGap, pinchGap3, pinchPoint, PinchReader, SETTLE } from "../src/hands/gestures.ts";
+import type { Pt3, World } from "../src/hands/geometry.ts";
 import { camToScreen, COAST_MS, CONFIRM_FRAMES, fromCamera, HandRegistry, inPlay, REACH_GAIN, screenToCam } from "../src/hands/registry.ts";
 import { HandRouter, NAV, NONE, type Action, type HandIn, type Target } from "../src/hands/router.ts";
-import { fingersUp, SIGN, SignReader, thumbTucked } from "../src/hands/signs.ts";
-import { poseHand, seen, turnHand, type Pose } from "../src/hands/synthetic.ts";
+import { fingerMask, fingersUp, SIGN, SignReader, thumbIn, thumbTucked } from "../src/hands/signs.ts";
+import { jointedHand, poseHand, seen, turnHand, type FingerJoints, type Pose } from "../src/hands/synthetic.ts";
 import { CAM_W, HandFilter } from "../src/hands/tracking.ts";
 
 const CAM_H = (CAM_W * 9) / 16;
@@ -640,7 +641,7 @@ test("a sign acts once it has been held, only when it would change something, an
   const r = new SignReader();
   let tool = 1; // the pen
   const wanted = (n: number) => n !== tool && [1, 2, 3].includes(n);
-  const show = (count: number, t: number, eligible = true, holdMs: number = SIGN.holdMs) => r.update([{ id: 1, count, eligible, holdMs }], t, wanted);
+  const show = (count: number, t: number, ready = true, holdMs: number = SIGN.holdMs, blocked = false) => r.update([{ id: 1, count, blocked, ready, holdMs }], t, wanted);
   // showing the tool already picked does nothing
   for (let t = 0; t <= 1500; t += 50) assert.equal(show(1, t).fired, null);
   // two fingers: nothing for a glimpse; held, the chip fills (timed from when they went up), then the eraser, once
@@ -650,9 +651,9 @@ test("a sign acts once it has been held, only when it would change something, an
   assert.deepEqual(fired, { id: 1, count: 2 });
   tool = 2;
   assert.equal(show(2, 3000).fired, null);
-  // moving or pinching pauses the count: it starts over when the hand is still again
+  // pinching (or pressing) starts the count over: it runs again from when the hand is free
   show(1, 3100);
-  show(1, 3100 + SIGN.holdMs - 100, false);
+  show(1, 3100 + SIGN.holdMs - 100, true, SIGN.holdMs, true);
   assert.equal(show(1, 3100 + SIGN.holdMs + 50).fired, null);
   assert.deepEqual(show(1, 3100 + SIGN.holdMs * 2 + 100).fired, { id: 1, count: 1 });
   tool = 1;
@@ -670,8 +671,202 @@ test("a sign acts once it has been held, only when it would change something, an
   assert.deepEqual(pen, { id: 1, count: 1 });
   tool = 1;
   // the second hand, while the other draws, signs faster
-  assert.deepEqual(r.update([{ id: 2, count: 2, eligible: true, holdMs: SIGN.otherHandMs }], 12000, wanted).fired, null);
-  assert.deepEqual(r.update([{ id: 2, count: 2, eligible: true, holdMs: SIGN.otherHandMs }], 12000 + SIGN.otherHandMs, wanted).fired, { id: 2, count: 2 });
+  assert.deepEqual(r.update([{ id: 2, count: 2, blocked: false, ready: true, holdMs: SIGN.otherHandMs }], 12000, wanted).fired, null);
+  assert.deepEqual(r.update([{ id: 2, count: 2, blocked: false, ready: true, holdMs: SIGN.otherHandMs }], 12000 + SIGN.otherHandMs, wanted).fired, { id: 2, count: 2 });
+});
+
+test("a sign is not lost to a misread frame: brief lapses keep the hold, a real one (moving away) starts it over", () => {
+  const wanted = (n: number) => n === 2;
+  // the thumb or the stillness misread on one frame in four, like a real camera on a borderline hand:
+  // the hold still completes on time (one restart per lapse made this nearly impossible)
+  const r = new SignReader();
+  let fired: number | null = null;
+  for (let i = 0, t = 0; t <= 3000 && fired === null; i++, t += 33) {
+    const res = r.update([{ id: 1, count: 2, blocked: false, ready: i % 4 !== 3, holdMs: SIGN.holdMs }], t, wanted);
+    if (res.fired) fired = t;
+  }
+  assert.ok(fired !== null && fired >= SIGN.holdMs && fired <= SIGN.holdMs + 2 * 33 + SIGN.changeMs, `fired at ${fired}`);
+  // random lapses, 15% of frames, never two in a row longer than the grace: same
+  let seed = 5;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647), seed / 2147483647);
+  for (let run = 0; run < 20; run++) {
+    const q = new SignReader();
+    let at: number | null = null;
+    for (let t = 0; t <= 3000 && at === null; t += 33) if (q.update([{ id: 1, count: 2, blocked: false, ready: rnd() > 0.15, holdMs: SIGN.holdMs }], t, wanted).fired) at = t;
+    assert.ok(at !== null && at <= SIGN.holdMs + SIGN.graceMs, `run ${run}: fired at ${at}`);
+  }
+  // moving (not still) for longer than the grace: the hold starts over from when it is still again
+  const m = new SignReader();
+  for (let t = 0; t <= 400; t += 33) m.update([{ id: 1, count: 2, blocked: false, ready: true, holdMs: SIGN.holdMs }], t, wanted);
+  for (let t = 433; t <= 433 + SIGN.graceMs + 100; t += 33) assert.equal(m.update([{ id: 1, count: 2, blocked: false, ready: false, holdMs: SIGN.holdMs }], t, wanted).fired, null);
+  const back = 433 + SIGN.graceMs + 133;
+  let again: number | null = null;
+  for (let t = back; t <= back + 2000 && again === null; t += 33) if (m.update([{ id: 1, count: 2, blocked: false, ready: true, holdMs: SIGN.holdMs }], t, wanted).fired) again = t;
+  // (timed from its last moving frame, a frame or two before: had the hold carried on, it would fire at once)
+  assert.ok(again !== null && again - back >= SIGN.holdMs - 3 * 33, `restarted: fired ${again! - back} ms after it was still again`);
+  // a sign that completes during a lapse waits for the hand to read as a sign again
+  const w = new SignReader();
+  for (let t = 0; t <= 270; t += 30) assert.equal(w.update([{ id: 1, count: 2, blocked: false, ready: true, holdMs: 300 }], t, wanted).fired, null);
+  assert.equal(w.update([{ id: 1, count: 2, blocked: false, ready: false, holdMs: 300 }], 300, wanted).fired, null);
+  assert.equal(w.update([{ id: 1, count: 2, blocked: false, ready: false, holdMs: 300 }], 330, wanted).fired, null);
+  assert.deepEqual(w.update([{ id: 1, count: 2, blocked: false, ready: true, holdMs: 300 }], 360, wanted).fired, { id: 1, count: 2 });
+});
+
+test("a spent pose signs again once the hand has moved well away from where it pressed", () => {
+  const r = new SignReader();
+  const wanted = (n: number) => n === 1;
+  const show = (t: number, x: number) => r.update([{ id: 1, count: 1, mask: 1, blocked: false, ready: true, holdMs: SIGN.holdMs, at: { x, y: 400 }, scale: 100 }], t, wanted).fired;
+  // pressed Undo while pointing: pointing there is spent
+  r.spend(1, 1, { x: 100, y: 400 });
+  for (let t = 0; t <= 2000; t += 33) assert.equal(show(t, 100 + Math.min(t, 100)), null, "still near the button");
+  // moved more than SIGN.leaveSpent hand scales away and held still: the pen
+  let fired = null;
+  const x = 100 + SIGN.leaveSpent * 100 + 40;
+  for (let t = 2033; t <= 2033 + SIGN.holdMs + 100 && !fired; t += 33) fired = show(t, x);
+  assert.deepEqual(fired, { id: 1, count: 1 });
+});
+
+test("out of a pinch: opening into the fingers it pinched with is no sign; showing other fingers is", () => {
+  const wanted = (n: number) => n === 1 || n === 2;
+  const run = (pinchedWith: number, mask: number, count: number) => {
+    const r = new SignReader();
+    for (let t = 0; t <= 300; t += 33) {
+      r.pinched(1, pinchedWith, t);
+      r.update([{ id: 1, count: 0, mask: pinchedWith & ~1, blocked: true, ready: false, holdMs: SIGN.holdMs }], t, wanted);
+    }
+    // let go: blocked for SIGN.afterPinchMs while the hand unfolds, then free
+    let fired = null;
+    for (let t = 333; t <= 333 + SIGN.afterPinchMs + SIGN.holdMs + 600 && !fired; t += 33)
+      fired = r.update([{ id: 1, count, mask, blocked: t < 333 + SIGN.afterPinchMs, ready: true, holdMs: SIGN.holdMs }], t, wanted).fired;
+    return fired;
+  };
+  // drawn with the other fingers curled (holding a pen): opening straightens the index, a ☝, which is how the hand opened
+  assert.equal(run(0b0000, 0b0001, 1), null);
+  // ...but two fingers after it is a sign (the middle finger came up on purpose): the eraser right after drawing
+  assert.deepEqual(run(0b0000, 0b0011, 2), { id: 1, count: 2 });
+  // pinched with the other fingers up (an "OK"): folding them to point is a sign
+  assert.deepEqual(run(0b1110, 0b0001, 1), { id: 1, count: 1 });
+  assert.deepEqual(run(0b1110, 0b0011, 2), { id: 1, count: 2 });
+  // letting go, the hand is already folding into ✌ for the last frames the pinch still reads closed:
+  // what it pinched with is the pose it held through the pinch, so the ✌ is still a sign
+  const r = new SignReader();
+  const wanted2 = (n: number) => n === 2;
+  for (let t = 0; t <= 600; t += 33) {
+    r.pinched(1, t < 500 ? 0b1110 : 0b0010, t);
+    r.update([{ id: 1, count: t < 500 ? 3 : 1, mask: t < 500 ? 0b1110 : 0b0010, blocked: true, ready: false, holdMs: SIGN.holdMs }], t, wanted2);
+  }
+  let fired = null;
+  for (let t = 633; t <= 633 + SIGN.afterPinchMs + SIGN.holdMs + 600 && !fired; t += 33)
+    fired = r.update([{ id: 1, count: 2, mask: 0b0011, blocked: t < 633 + SIGN.afterPinchMs, ready: true, holdMs: SIGN.holdMs }], t, wanted2).fired;
+  assert.deepEqual(fired, { id: 1, count: 2 });
+});
+
+// ---------------------------------------------------------------------------- signs on real-looking hands
+
+/**
+ * Hands built from joint angles (synthetic.ts jointedHand), the many ways people show the same count:
+ * fingers curled tight or loosely, the thumb across them, against the side of the middle finger,
+ * holding the ring finger down or lying along the palm; and hands aiming to pinch, which must not
+ * read as signs. Turned up to 55° either way and with tracking noise (about 5 mm a joint).
+ */
+function signHands(seed: number) {
+  let s = seed;
+  const rnd = () => ((s = (s * 16807) % 2147483647), s / 2147483647);
+  const U = (a: number, b: number) => a + (b - a) * rnd();
+  const box = (x: [number, number], y: [number, number], z: [number, number]): Pt3 => ({ x: U(...x), y: U(...y), z: U(...z) });
+  const up = (spread = 0): FingerJoints => ({ mcp: U(0, 25), pip: U(0, 20), dip: U(0, 15), spread });
+  const curled = (): FingerJoints => (rnd() < 0.5 ? { mcp: U(60, 90), pip: U(85, 110), dip: U(40, 70) } : { mcp: U(30, 60), pip: U(55, 90), dip: U(20, 50) });
+  const aim = (): FingerJoints => ({ mcp: U(5, 30), pip: U(10, 40), dip: U(5, 25), spread: U(-6, 0) });
+  const tucked = () => box([-62, -44], [52, 72], [-62, -38]);
+  const thumbs = {
+    across: () => ({ mcp: tucked(), tip: box([-15, 20], [-10, 30], [-75, -45]) }),
+    sideOfMiddle: () => ({ mcp: tucked(), tip: box([-35, -18], [-15, 20], [-85, -55]) }),
+    holdRing: () => ({ mcp: tucked(), tip: box([5, 35], [-5, 30], [-70, -40]) }),
+    alongPalm: () => ({ mcp: tucked(), tip: box([-10, 25], [25, 55], [-40, -20]) }),
+    out: () => ({ mcp: box([-98, -86], [55, 67], [-37, -25]), tip: box([-150, -125], [-10, 30], [-50, -20]) }),
+    ready: () => ({ mcp: box([-86, -74], [56, 68], [-51, -39]), tip: box([-85, -55], [-55, -15], [-70, -40]) }),
+    wide: () => ({ mcp: box([-90, -76], [55, 67], [-48, -34]), tip: box([-110, -72], [-35, 15], [-70, -35]) }),
+    alongIndex: () => ({ mcp: box([-81, -69], [56, 68], [-41, -29]), tip: box([-80, -60], [-40, -5], [-45, -20]) }),
+  };
+  type F4 = [FingerJoints, FingerJoints, FingerJoints, FingerJoints];
+  const one = (): F4 => [up(U(-6, 2)), curled(), curled(), curled()];
+  const two = (): F4 => [up(U(-14, -2)), up(U(2, 12)), curled(), curled()];
+  const three = (): F4 => [up(U(-12, -2)), up(U(-3, 5)), up(U(3, 12)), curled()];
+  const families: { name: string; count: number | null; fingers: () => F4; thumb: keyof typeof thumbs }[] = [
+    { name: "☝ thumb across the fingers", count: 1, fingers: one, thumb: "across" },
+    { name: "☝ thumb on the side of the middle finger", count: 1, fingers: one, thumb: "sideOfMiddle" },
+    { name: "☝ thumb along the palm", count: 1, fingers: one, thumb: "alongPalm" },
+    { name: "✌ thumb across", count: 2, fingers: two, thumb: "across" },
+    { name: "✌ thumb holding the ring finger", count: 2, fingers: two, thumb: "holdRing" },
+    { name: "✌ thumb against the middle finger", count: 2, fingers: two, thumb: "sideOfMiddle" },
+    { name: "3 thumb holding the little finger", count: 3, fingers: three, thumb: "holdRing" },
+    { name: "aiming, holding a pen, thumb ready", count: null, fingers: () => [aim(), curled(), curled(), curled()], thumb: "ready" },
+    { name: "aiming, holding a pen, thumb wide", count: null, fingers: () => [aim(), curled(), curled(), curled()], thumb: "wide" },
+    { name: "aiming, thumb along the index", count: null, fingers: () => [aim(), curled(), curled(), curled()], thumb: "alongIndex" },
+    { name: "aiming with two, thumb ready", count: null, fingers: () => [aim(), up(), curled(), curled()], thumb: "ready" },
+    { name: "aiming with two, thumb wide", count: null, fingers: () => [aim(), up(), curled(), curled()], thumb: "wide" },
+    { name: "an L: index up, thumb out", count: null, fingers: one, thumb: "out" },
+    { name: "two up, thumb out", count: null, fingers: two, thumb: "out" },
+  ];
+  const noise = (w: World, amp: number): World => w.map((p) => ({ x: p.x + (rnd() - 0.5) * 2 * amp, y: p.y + (rnd() - 0.5) * 2 * amp, z: p.z + (rnd() - 0.5) * 2 * amp }));
+  const sample = (f: (typeof families)[number], side: 1 | -1) => {
+    const v = seen(noise(turnHand(jointedHand({ fingers: f.fingers(), thumb: thumbs[f.thumb]() }, side), U(-55, 55), U(-45, 45)), 8));
+    return { lm: v.image, world: v.world };
+  };
+  return { families, sample };
+}
+/** What the controller reads as a sign this frame: the thumb folded in and clear of the index tip (or a fist). */
+const readsAsSign = (h: { lm: Landmarks; world: World }) => thumbTucked(h.lm, h.world) && (pinchGap3(h.world) >= SIGN.openGap || indexReach3(h.world) < PINCH.minReach);
+
+test("real-looking ☝ ✌ and 3 read as signs nearly every frame, however the thumb is folded; aiming hands almost never do", () => {
+  const { families, sample } = signHands(20261218);
+  const N = 300;
+  for (const f of families)
+    for (const side of [1, -1] as const) {
+      let ok = 0;
+      for (let i = 0; i < N; i++) {
+        const h = sample(f, side);
+        const sign = readsAsSign(h);
+        if (f.count === null) ok += sign && fingersUp(h.lm, h.world) >= 1 && fingersUp(h.lm, h.world) <= 3 ? 1 : 0;
+        else ok += sign && fingersUp(h.lm, h.world) === f.count ? 1 : 0;
+      }
+      const rate = ok / N;
+      if (f.count === null) assert.ok(rate <= 0.02, `${f.name} (${side === 1 ? "right" : "left"} hand): read as a sign on ${(rate * 100).toFixed(1)}% of frames`);
+      else assert.ok(rate >= 0.97, `${f.name} (${side === 1 ? "right" : "left"} hand): recognised on only ${(rate * 100).toFixed(1)}% of frames`);
+    }
+});
+
+test("the thumb reading is the same at any angle and for either hand, and the finger mask names the fingers", () => {
+  const h = jointedHand({ fingers: [{ mcp: 5, pip: 5, dip: 5 }, { mcp: 5, pip: 5, dip: 5 }, { mcp: 75, pip: 100, dip: 55 }, { mcp: 75, pip: 100, dip: 55 }], thumb: { mcp: { x: -52, y: 62, z: -50 }, tip: { x: 18, y: 12, z: -55 } } });
+  const flat = seen(h);
+  const ref = thumbIn(flat.image, flat.world);
+  for (const side of [1, -1] as const)
+    for (const [yaw, pitch] of [[0, 0], [50, 0], [-60, 30], [30, -40], [70, 50]] as const) {
+      const v = seen(turnHand(side === 1 ? h : h.map((p) => ({ ...p, x: -p.x })), yaw, pitch));
+      assert.ok(Math.abs(thumbIn(v.image, v.world) - ref) < 1e-9, `yaw ${yaw} pitch ${pitch} side ${side}`);
+      assert.equal(fingerMask(v.image, v.world), 0b0011);
+    }
+});
+
+test("router: a hand showing a sign over the 3D view holds the sign instead of pressing the part under it; buttons still press", () => {
+  const probe = page("chair:leg");
+  // pointing (no sign here): holding still on a part presses it
+  const a = new HandRouter<El>();
+  let pressed = false;
+  for (let t = 0; t <= DWELL.holdMs + 100; t += 16) pressed ||= a.step([{ ...hand(1, 700, 300, false), signing: false }], probe, t).actions.some((x) => x.type === "press");
+  assert.ok(pressed);
+  // two fingers up for Move: the same stillness is the sign being held; no ring, no press
+  const b = new HandRouter<El>();
+  for (let t = 0; t <= DWELL.holdMs + 300; t += 16) {
+    const res = b.step([{ ...hand(1, 700, 300, false), signing: true }], probe, t);
+    assert.equal(res.cursors[0]!.dwell, 0);
+    assert.ok(!res.actions.some((x) => x.type === "press"));
+  }
+  // over a button, a sign still presses it (the button is what the fingertip is on)
+  const c = new HandRouter<El>();
+  let undo = false;
+  for (let t = 0; t <= DWELL.holdMs + 100; t += 16) undo ||= c.step([{ ...hand(1, 50, 20, false), signing: true }], probe, t).actions.some((x) => x.type === "press" && x.target.el === UNDO);
+  assert.ok(undo);
 });
 
 // ---------------------------------------------------------------------------- two hands: zoom, turn, tilt

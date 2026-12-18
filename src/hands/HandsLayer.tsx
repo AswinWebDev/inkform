@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "../ui/Icon.tsx";
 import { isDebug, onHandsFrame, startHands, stopHands, toggleHands, useHands, type HandsFrame } from "./controller.ts";
 import { PINCH } from "./gestures.ts";
+import { SIGN } from "./signs.ts";
 import { FINGERS, handScale, lm, PALM, type Landmarks, type Pt } from "./geometry.ts";
 
 const INK = "29, 27, 25";
@@ -126,6 +127,9 @@ function paint(c: CanvasRenderingContext2D, f: HandsFrame, now: number) {
       const p = r.pinch;
       const text = `gap ${p.gap.toFixed(2)}${p.in3d ? " 3D" : " 2D"} · ${p.closed ? "PINCH" : p.gap < PINCH.close ? "closing" : "open"}${p.fist ? " · fist" : ""} · ${r.count} up`;
       chip(c, r.at.x, r.at.y + 70, text, null, p.closed);
+      // the thumb (folded in at SIGN.thumbAcross or more) and what the finger sign is doing, or why it is not read
+      const thumb = Number.isFinite(r.thumb) ? r.thumb.toFixed(2) : "edge-on";
+      chip(c, r.at.x, r.at.y + 104, `thumb ${thumb} ${r.thumb >= SIGN.thumbAcross ? "in" : "out"} · sign: ${r.sign || "-"}`, null, false);
     }
   }
   for (const cur of f.cursors) {

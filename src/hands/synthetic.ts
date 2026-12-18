@@ -129,3 +129,70 @@ export function seen(h: World, size = 1): { image: Pt[]; world: World } {
     world: h.map((p) => ({ x: p.x * METRES, y: p.y * METRES, z: p.z * METRES })),
   };
 }
+
+// ------------------------------------------------------------------ jointed hands
+
+/** One finger's joints, in degrees: bent at the knuckle, the middle joint and the end joint; `spread` sideways (toward the little finger is positive). */
+export interface FingerJoints {
+  mcp: number;
+  pip: number;
+  dip: number;
+  spread?: number;
+}
+
+/**
+ * A hand built from joint angles, for testing the readings against the many ways real people hold
+ * the same sign: fingers loosely or tightly curled, the thumb across them, on the side of the middle
+ * finger or holding the ring finger down. Unlike `poseHand`, the thumb's base (landmark 2) moves
+ * with the thumb, as it does on a real hand and in MediaPipe's landmarks. Real proportions: the
+ * thumb reaches about two thirds of the way from the wrist to the middle knuckle.
+ */
+export interface HandJoints {
+  /** index, middle, ring, little */
+  fingers: readonly [FingerJoints, FingerJoints, FingerJoints, FingerJoints];
+  /** the thumb's knuckle (landmark 2) and tip (4), local units */
+  thumb: { mcp: Pt3; tip: Pt3 };
+}
+
+const THUMB_LEN: readonly [number, number] = [52, 42];
+const rad = (d: number) => (d * Math.PI) / 180;
+const sub3 = (a: Pt3, b: Pt3): Pt3 => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+const add3 = (a: Pt3, b: Pt3, k = 1): Pt3 => ({ x: a.x + b.x * k, y: a.y + b.y * k, z: a.z + b.z * k });
+const dot3 = (a: Pt3, b: Pt3): number => a.x * b.x + a.y * b.y + a.z * b.z;
+const len3 = (a: Pt3): number => Math.hypot(a.x, a.y, a.z);
+const unit3 = (a: Pt3): Pt3 => {
+  const l = len3(a) || 1;
+  return { x: a.x / l, y: a.y / l, z: a.z / l };
+};
+
+/** A right hand (side 1) from joint angles, local units, palm toward the camera (bent fingers come toward it). */
+export function jointedHand(j: HandJoints, side: 1 | -1 = 1): World {
+  const h = BASE.map((p) => ({ ...p }));
+  const toward: Pt3 = { x: 0, y: 0, z: -1 };
+  for (let f = 1; f <= 4; f++) {
+    const [mcp, pip, dip, tip] = FINGERS[f]!;
+    const a = j.fingers[f - 1]!;
+    const lens = [len3(sub3(P(BASE, pip), P(BASE, mcp))), len3(sub3(P(BASE, dip), P(BASE, pip))), len3(sub3(P(BASE, tip), P(BASE, dip)))];
+    const flat = sub3(P(BASE, pip), P(BASE, mcp));
+    const s = rad(a.spread ?? 0);
+    const d0 = unit3({ x: flat.x * Math.cos(s) - flat.y * Math.sin(s), y: flat.x * Math.sin(s) + flat.y * Math.cos(s), z: 0 });
+    const dir = (deg: number): Pt3 => add3({ x: d0.x * Math.cos(rad(deg)), y: d0.y * Math.cos(rad(deg)), z: 0 }, toward, Math.sin(rad(deg)));
+    h[pip] = add3(P(h, mcp), dir(a.mcp), lens[0]!);
+    h[dip] = add3(P(h, pip), dir(a.mcp + a.pip), lens[1]!);
+    h[tip] = add3(P(h, dip), dir(a.mcp + a.pip + a.dip), lens[2]!);
+  }
+  // the thumb: its knuckle and tip where given, the joint between them bowed out toward the camera
+  const m = j.thumb.mcp,
+    t = j.thumb.tip;
+  h[2] = { ...m };
+  h[4] = { ...t };
+  const [l1, l2] = THUMB_LEN;
+  const span = sub3(t, m),
+    d = Math.min(len3(span), l1 + l2 - 1e-6);
+  const along = (d * d + l1 * l1 - l2 * l2) / (2 * d);
+  const off = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  const u = unit3(span);
+  const bow = unit3(sub3({ x: -0.3, y: 0, z: -1 }, { x: u.x * dot3(u, { x: -0.3, y: 0, z: -1 }), y: u.y * dot3(u, { x: -0.3, y: 0, z: -1 }), z: u.z * dot3(u, { x: -0.3, y: 0, z: -1 }) }));
+  h[3] = add3(add3(m, u, along), bow, off);
+  return side === 1 ? h : h.map((p) => ({ ...p, x: -p.x }));
+}

@@ -189,9 +189,14 @@ A polygon gets a quick pinch per corner and ends with a held pinch or **Done**.
 
 A chip by your hand fills as you hold a sign (about 0.7 s, longer over the drawing, where pointing is how
 you aim), and the tool flashes when it is picked. A sign only counts with the thumb folded in, as when
-counting on your fingers: a hand aiming to pinch holds its thumb out and is never read as a sign; nor is the
-pose you pressed a button with, or the one your hand opens into after a pinch. With both hands in view, the
-hand you are not drawing with picks tools faster (about 0.45 s), and the drawing hand's poses are ignored.
+counting on your fingers: across the curled fingers, against the side of the middle finger or holding the
+ring finger down all count; a hand aiming to pinch holds its thumb out beside the index finger and is never
+read as a sign. A frame or two misread by the camera does not start the hold over (only a lapse over 0.25 s
+does). In the 3D view, a sign held over the selected part is the sign, not a hold-still press on the part.
+The pose you pressed a button with is not a sign until you move your hand well away or show another count,
+and neither is your hand opening out of a pinch (the same other fingers it pinched with); showing other
+fingers straight after a pinch (✌ right after drawing) is. With both hands in view, the hand you are not
+drawing with picks tools faster (about 0.45 s).
 
 **Two hands** pinching over the 3D view: spread them apart or together to zoom, turn them like a wheel to
 spin the view, move both up or down to tilt it (sideways to orbit). Each starts only once it is clearly
@@ -206,7 +211,11 @@ so squeezing or letting go does not hook the line, and a pinch lets go where it 
 the fingers slides the fingertip away): a quick pinch that barely moved lets go exactly where it pressed, so
 the 3D view counts it as a click, and a drag there (an orbit) never does. Open the app with `?handsdebug` to see each hand's
 reading beside it (`gap 0.45 3D · open · 2 up`): pinches close below 0.33 and open above 0.5 (`PINCH` in
-`src/hands/gestures.ts`), tuned on the author's hands in ECLIPSE.
+`src/hands/gestures.ts`), tuned on the author's hands in ECLIPSE. A second line shows the thumb (`thumb 0.55
+in`; folded in from -0.10, `SIGN` in `src/hands/signs.ts`) and what the finger sign is doing, or why it is not
+read (`thumb out`, `moving`, `on a button`, `spent`, `Eraser 40%`). The sign rules are tested on hands built
+from joint angles (`jointedHand` in `src/hands/synthetic.ts`): many ways of folding the fingers and the thumb,
+turned and with tracking noise, against hands aiming to pinch.
 
 Your hands are drawn as outlines with a bright fingertip dot on a layer above every menu and control, so
 nothing hides them. The camera picture is never shown, uploaded, stored or logged: it stays in a video
